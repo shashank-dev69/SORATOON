@@ -4,7 +4,7 @@ Lightweight Netflix-style Android player for CloudStream extensions, built by **
 
 ## Download APK
 
-**[Download Latest SORATOON APK](https://github.com/wwwujjwal2126gcom-afk/SORATOON/releases/latest)**
+**[Download SORATOON v1.0.0 APK (45 MB)](https://github.com/wwwujjwal2126gcom-afk/SORATOON/raw/main/releases/SORATOON-v1.0.0.apk)**
 
 ## Features
 
