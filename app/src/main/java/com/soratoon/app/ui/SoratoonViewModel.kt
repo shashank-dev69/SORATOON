@@ -5,16 +5,23 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lagradost.cloudstream3.AnimeLoadResponse
 import com.lagradost.cloudstream3.HomePageList
+import com.lagradost.cloudstream3.LiveStreamLoadResponse
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MovieLoadResponse
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.TvSeriesLoadResponse
+import com.lagradost.cloudstream3.utils.DrmExtractorLink
 import com.soratoon.app.SoratoonApp
 import com.soratoon.app.data.AppSettings
 import com.soratoon.app.data.InstalledPlugin
+import com.soratoon.app.data.M3uChannel
+import com.soratoon.app.data.M3uPlaylistLoader
+import com.soratoon.app.data.M3uPlaylistResult
+import com.soratoon.app.data.RemoteConfigManager
 import com.soratoon.app.data.RemotePlugin
 import com.soratoon.app.data.SavedRepo
+import com.soratoon.app.runtime.CloudStreamRuntime
 import com.soratoon.app.runtime.ExtractedMedia
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -63,7 +70,8 @@ data class DirectPlayPayload(
 
 enum class ContentMode(val label: String) {
     EVERYTHING("EVERYTHING"),
-    ANIME("ANIME")
+    ANIME("ANIME"),
+    LIVE_CHANNELS("LIVE CHANNELS")
 }
 
 class SoratoonViewModel(application: Application) : AndroidViewModel(application) {
@@ -89,6 +97,28 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
 
     private val _homeLoading = MutableStateFlow(false)
     val homeLoading: StateFlow<Boolean> = _homeLoading.asStateFlow()
+
+    private val _m3uModeActive = MutableStateFlow(false)
+    val m3uModeActive: StateFlow<Boolean> = _m3uModeActive.asStateFlow()
+
+    private val _m3uPlaylist = MutableStateFlow<M3uPlaylistResult?>(null)
+    val m3uPlaylist: StateFlow<M3uPlaylistResult?> = _m3uPlaylist.asStateFlow()
+
+    private val _m3uLoading = MutableStateFlow(false)
+    val m3uLoading: StateFlow<Boolean> = _m3uLoading.asStateFlow()
+
+    private val _m3uError = MutableStateFlow<String?>(null)
+    val m3uError: StateFlow<String?> = _m3uError.asStateFlow()
+
+    private val _m3uCurrentUrl = MutableStateFlow("")
+    val m3uCurrentUrl: StateFlow<String> = _m3uCurrentUrl.asStateFlow()
+
+    private val _selectedLiveCategory = MutableStateFlow<String?>(null)
+    val selectedLiveCategory: StateFlow<String?> = _selectedLiveCategory.asStateFlow()
+
+    private val _sonyProvider = MutableStateFlow<MainAPI?>(null)
+    private val _sonyLiveItems = MutableStateFlow<List<SearchResponse>>(emptyList())
+    val sonyLiveItems: StateFlow<List<SearchResponse>> = _sonyLiveItems.asStateFlow()
 
     private val _searchResults = MutableStateFlow<List<Pair<MainAPI, SearchResponse>>>(emptyList())
     val searchResults: StateFlow<List<Pair<MainAPI, SearchResponse>>> = _searchResults.asStateFlow()
@@ -131,7 +161,7 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
             providers.collect { list ->
                 if (list.isNotEmpty()) {
                     val target = pickProviderForMode(_contentMode.value, list)
-                    if (target != null && target.name != _selectedProvider.value?.name) {
+                    if (target != null && target !== _selectedProvider.value) {
                         selectProvider(target)
                     }
                 } else {
@@ -157,6 +187,14 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
                 it.name.contains("castle", ignoreCase = true) ||
                     fileName.contains("castle", ignoreCase = true)
             }
+            ContentMode.LIVE_CHANNELS -> list.firstOrNull {
+                val fileName = it.sourcePlugin?.substringAfterLast('/') ?: ""
+                fileName.contains(CloudStreamRuntime.LIVE_PLUGIN_NAME, ignoreCase = true) ||
+                    it.name.contains("jiotv", ignoreCase = true) ||
+                    it.name.contains("live", ignoreCase = true) ||
+                    it.name.contains("cricify", ignoreCase = true) ||
+                    it.name.contains("m3u", ignoreCase = true)
+            }
         }
     }
 
@@ -167,6 +205,24 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
         _contentMode.value = mode
         _homeLists.value = emptyList()
         _searchResults.value = emptyList()
+        _selectedLiveCategory.value = null
+
+        val cfg = RemoteConfigManager.config.value
+        if (mode == ContentMode.LIVE_CHANNELS) {
+            _m3uModeActive.value = true
+            val m3uUrl = when {
+                cfg.livePluginUrl.endsWith(".m3u", ignoreCase = true) ||
+                    cfg.livePluginUrl.endsWith(".m3u8", ignoreCase = true) -> cfg.livePluginUrl
+                else -> cfg.liveM3uUrl
+            }
+            if (m3uUrl.isNotBlank()) {
+                loadM3uPlaylist(m3uUrl)
+            }
+            return
+        } else {
+            _m3uModeActive.value = false
+        }
+
         val target = pickProviderForMode(mode, providers.value)
         if (target != null) {
             selectProvider(target)
@@ -174,6 +230,76 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
             _selectedProvider.value = null
             retryBootstrap()
         }
+    }
+
+    fun setSelectedLiveCategory(cat: String?) {
+        _selectedLiveCategory.value = cat
+    }
+
+    fun toggleM3uMode(enable: Boolean, customUrl: String? = null) {
+        _m3uModeActive.value = enable
+        _selectedLiveCategory.value = null
+        if (enable) {
+            val cfg = RemoteConfigManager.config.value
+            val targetUrl = customUrl?.trim()?.takeIf { it.isNotBlank() }
+                ?: _m3uCurrentUrl.value.takeIf { it.isNotBlank() }
+                ?: cfg.liveM3uUrl.ifBlank { "https://sxcce.dpdns.org/jtv.m3u" }
+            loadM3uPlaylist(targetUrl)
+        }
+    }
+
+    fun loadM3uPlaylist(url: String) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) return
+        _m3uCurrentUrl.value = cleanUrl
+        _selectedLiveCategory.value = null
+        viewModelScope.launch {
+            _m3uLoading.value = true
+            _m3uError.value = null
+            M3uPlaylistLoader.loadPlaylist(cleanUrl)
+                .onSuccess { result ->
+                    if (result.allChannels.isEmpty()) {
+                        _m3uError.value = "No channels found in M3U playlist."
+                    }
+                    _m3uPlaylist.value = result
+                }
+                .onFailure { err ->
+                    _m3uError.value = err.message ?: "Failed to load M3U playlist"
+                }
+            _m3uLoading.value = false
+        }
+    }
+
+    private fun loadSonyLiveChannels() {
+        viewModelScope.launch {
+            val result = runtime.fetchPlayFySonyChannels() ?: return@launch
+            _sonyProvider.value = result.first
+            _sonyLiveItems.value = result.second
+        }
+    }
+
+    fun openSonyLiveItem(item: SearchResponse) {
+        val sony = _sonyProvider.value ?: return
+        openDetail(sony, item)
+    }
+
+    fun playM3uChannel(channel: M3uChannel) {
+        if (channel.streams.isEmpty()) {
+            _statusMessage.value = "No streams available for ${channel.name}"
+            return
+        }
+        _directPlayEvent.value = DirectPlayPayload(
+            title = channel.name,
+            streams = channel.streams,
+            subtitles = emptyList(),
+            initialIndex = 0,
+            watchId = "live_${channel.name}",
+            posterUrl = channel.logoUrl,
+            data = "",
+            pageUrl = "",
+            mode = ContentMode.LIVE_CHANNELS.name,
+            startPositionMs = 0L
+        )
     }
 
     fun retryBootstrap() {
@@ -213,11 +339,28 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
                 .onSuccess { list ->
                     if (_contentMode.value == expectedMode && _selectedProvider.value?.name == target.name) {
                         _homeLists.value = list
+                        if (expectedMode == ContentMode.LIVE_CHANNELS && list.isEmpty()) {
+                            val fallbackM3u = RemoteConfigManager.config.value.liveM3uUrl
+                            if (fallbackM3u.isNotBlank()) {
+                                _m3uModeActive.value = true
+                                loadM3uPlaylist(fallbackM3u)
+                            }
+                        }
                     }
                 }
                 .onFailure { err ->
                     if (_contentMode.value == expectedMode) {
-                        _statusMessage.value = "Error loading ${expectedMode.label}: ${err.message}"
+                        if (expectedMode == ContentMode.LIVE_CHANNELS) {
+                            val fallbackM3u = RemoteConfigManager.config.value.liveM3uUrl
+                            if (fallbackM3u.isNotBlank()) {
+                                _m3uModeActive.value = true
+                                loadM3uPlaylist(fallbackM3u)
+                            } else {
+                                _statusMessage.value = "Error loading ${expectedMode.label}: ${err.message}"
+                            }
+                        } else {
+                            _statusMessage.value = "Error loading ${expectedMode.label}: ${err.message}"
+                        }
                     }
                 }
             if (_contentMode.value == expectedMode) {
@@ -251,16 +394,23 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
             _detailState.value = DetailState(provider = provider, title = item.name, loading = true)
             runtime.loadDetails(provider, item.url)
                 .onSuccess { resp ->
-                    val isMovieOnly = resp is MovieLoadResponse
-                    if (!forceInfo && AppSettings.directPlay.value && isMovieOnly) {
+                    if (!forceInfo && resp is LiveStreamLoadResponse) {
                         _detailState.value = null
-                        val movie = resp as MovieLoadResponse
                         extractStreams(
                             provider = provider,
-                            data = movie.dataUrl,
-                            title = movie.name,
-                            posterUrl = movie.posterUrl ?: item.posterUrl,
-                            pageUrl = movie.url
+                            data = resp.dataUrl,
+                            title = resp.name,
+                            posterUrl = resp.posterUrl ?: item.posterUrl,
+                            pageUrl = resp.url
+                        )
+                    } else if (!forceInfo && AppSettings.directPlay.value && resp is MovieLoadResponse) {
+                        _detailState.value = null
+                        extractStreams(
+                            provider = provider,
+                            data = resp.dataUrl,
+                            title = resp.name,
+                            posterUrl = resp.posterUrl ?: item.posterUrl,
+                            pageUrl = resp.url
                         )
                     } else {
                         _detailState.value = DetailState(
@@ -319,12 +469,17 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
                         )
                     } else {
                         val options = media.links.map { link ->
+                            val drm = link as? DrmExtractorLink
                             StreamOption(
                                 url = link.url,
                                 label = "${link.name} (${link.quality}p)",
                                 quality = link.quality,
                                 referer = link.referer,
-                                headers = link.headers
+                                headers = link.headers,
+                                drmKid = drm?.kid,
+                                drmKey = drm?.key,
+                                drmLicenseUrl = drm?.licenseUrl,
+                                isDash = link.isDash
                             )
                         }
                         val subs = media.subtitles.map { SubtitleOption(it.url, it.lang) }

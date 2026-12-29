@@ -68,33 +68,15 @@ object AsmrSound {
 }
 
 fun Modifier.asmrClickable(
-    scaleDown: Float = 0.95f,
+    @Suppress("UNUSED_PARAMETER") scaleDown: Float = 0.95f,
     onClick: () -> Unit
 ): Modifier = composed {
     val haptic = LocalHapticFeedback.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) scaleDown else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "asmr_scale"
-    )
-    this
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+    this.clickable {
+        AsmrSound.playTap()
+        if (AppSettings.asmrSound.value) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
-        .clickable(
-            interactionSource = interactionSource,
-            indication = null
-        ) {
-            AsmrSound.playTap()
-            if (AppSettings.asmrSound.value) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }
-            onClick()
-        }
+        onClick()
+    }
 }

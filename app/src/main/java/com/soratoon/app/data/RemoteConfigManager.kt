@@ -26,15 +26,19 @@ data class SoratoonRemoteConfig(
     val everythingPluginVersion: Int = 48,
     val animeRepoUrl: String = "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/builds/repo.json",
     val animePluginUrl: String = "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/builds/Toonstream.cs3",
-    val animePluginVersion: Int = 16
+    val animePluginVersion: Int = 16,
+    val liveRepoUrl: String = "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json",
+    val livePluginUrl: String = "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/builds/JioTVPlusProvider.cs3",
+    val livePluginVersion: Int = 2,
+    val liveM3uUrl: String = "https://sxcce.dpdns.org/jtv.m3u"
 )
 
 object RemoteConfigManager {
     private const val PREFS = "soratoon_remote_config"
     private const val KEY_CONFIG_URL = "config_url"
 
-    // Replace with your published soratoon-config.json raw URL (or set via Manager)
-    const val DEFAULT_CONFIG_URL = ""
+    // Published soratoon-config.json URL (auto-synced for all users)
+    const val DEFAULT_CONFIG_URL = "https://rentry.co/o5uzn2br"
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val http = OkHttpClient.Builder()
@@ -47,9 +51,13 @@ object RemoteConfigManager {
     val config: StateFlow<SoratoonRemoteConfig> = _config.asStateFlow()
 
     fun getConfigUrl(context: Context): String {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_CONFIG_URL, DEFAULT_CONFIG_URL)
-            .orEmpty()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val saved = prefs.getString(KEY_CONFIG_URL, DEFAULT_CONFIG_URL).orEmpty()
+        if (saved.isBlank() || saved.contains("npoint.io") || saved.contains("jsonblob.com")) {
+            prefs.edit().putString(KEY_CONFIG_URL, DEFAULT_CONFIG_URL).apply()
+            return DEFAULT_CONFIG_URL
+        }
+        return saved
     }
 
     fun setConfigUrl(context: Context, url: String) {
@@ -64,9 +72,19 @@ object RemoteConfigManager {
             val req = Request.Builder().url(url).build()
             http.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
-                    val body = resp.body?.string().orEmpty()
-                    if (body.isNotBlank()) {
-                        val parsed = json.decodeFromString<SoratoonRemoteConfig>(body)
+                    val rawBody = resp.body.string().trim()
+                    val jsonText = if (rawBody.startsWith("<")) {
+                        val article = Regex("<article[^>]*>(.*?)</article>", RegexOption.DOT_MATCHES_ALL)
+                            .find(rawBody)?.groupValues?.getOrNull(1) ?: rawBody
+                        val plain = android.text.Html.fromHtml(article, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
+                        val start = plain.indexOf('{')
+                        val end = plain.lastIndexOf('}')
+                        if (start >= 0 && end > start) plain.substring(start, end + 1) else ""
+                    } else {
+                        rawBody
+                    }
+                    if (jsonText.isNotBlank()) {
+                        val parsed = json.decodeFromString<SoratoonRemoteConfig>(jsonText)
                         _config.value = parsed
                     }
                 }

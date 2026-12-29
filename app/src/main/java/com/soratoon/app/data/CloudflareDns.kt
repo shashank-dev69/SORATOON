@@ -27,9 +27,8 @@ object CloudflareDns : Dns {
     }
 
     override fun lookup(hostname: String): List<InetAddress> {
-        if (!AppSettings.cloudflareDns.value) {
-            return Dns.SYSTEM.lookup(hostname)
-        }
+        val provider = AppSettings.dohProvider.value
+        val endpoint = provider.endpoint ?: return Dns.SYSTEM.lookup(hostname)
 
         // Skip DoH for IP literals or localhost
         if (hostname.equals("localhost", ignoreCase = true) || isIpLiteral(hostname)) {
@@ -43,8 +42,12 @@ object CloudflareDns : Dns {
             }
         }
 
-        val resolved = queryCloudflare("https://1.1.1.1/dns-query", hostname)
-            ?: queryCloudflare("https://1.0.0.1/dns-query", hostname)
+        val resolved = queryCloudflare(endpoint, hostname)
+            ?: if (provider == AppSettings.DohProvider.CLOUDFLARE) {
+                queryCloudflare("https://1.0.0.1/dns-query", hostname)
+            } else {
+                null
+            }
 
         if (!resolved.isNullOrEmpty()) {
             cache[hostname] = CacheEntry(

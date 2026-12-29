@@ -13,11 +13,28 @@ object AppSettings {
     private const val KEY_DEFAULT_VOLUME = "default_volume_high"
     private const val KEY_ASMR_SOUND = "asmr_sound"
     private const val KEY_CLOUDFLARE_DNS = "cloudflare_dns"
+    private const val KEY_DOH_PROVIDER = "doh_provider"
+
+    enum class DohProvider(val key: String, val label: String, val endpoint: String?) {
+        NONE("none", "None", null),
+        GOOGLE("google", "Google", "https://dns.google/resolve"),
+        CLOUDFLARE("cloudflare", "Cloudflare", "https://1.1.1.1/dns-query"),
+        ADGUARD("adguard", "AdGuard", "https://dns.adguard-dns.com/dns-query"),
+        DNS_WATCH("dnswatch", "DNS.WATCH", "https://resolver2.dns.watch/dns-query"),
+        QUAD9("quad9", "Quad9", "https://dns.quad9.net:5053/dns-query"),
+        DNS_SB("dnssb", "DNS.SB", "https://doh.dns.sb/dns-query"),
+        CANADIAN_SHIELD("canadianshield", "Canadian Shield", "https://private.canadianshield.cira.ca/dns-query");
+
+        companion object {
+            fun fromKey(key: String?): DohProvider =
+                entries.firstOrNull { it.key == key } ?: CLOUDFLARE
+        }
+    }
 
     private val _defaultQuality = MutableStateFlow("1080")
     val defaultQuality: StateFlow<String> = _defaultQuality.asStateFlow()
 
-    private val _resizeMode = MutableStateFlow("zoom")
+    private val _resizeMode = MutableStateFlow("fit")
     val resizeMode: StateFlow<String> = _resizeMode.asStateFlow()
 
     private val _directPlay = MutableStateFlow(false)
@@ -32,21 +49,33 @@ object AppSettings {
     private val _cloudflareDns = MutableStateFlow(true)
     val cloudflareDns: StateFlow<Boolean> = _cloudflareDns.asStateFlow()
 
+    private val _dohProvider = MutableStateFlow(DohProvider.CLOUDFLARE)
+    val dohProvider: StateFlow<DohProvider> = _dohProvider.asStateFlow()
+
     fun init(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         _defaultQuality.value = prefs.getString(KEY_DEFAULT_QUALITY, "1080") ?: "1080"
-        _resizeMode.value = prefs.getString(KEY_RESIZE_MODE, "zoom") ?: "zoom"
+        _resizeMode.value = prefs.getString(KEY_RESIZE_MODE, "fit") ?: "fit"
         _directPlay.value = prefs.getBoolean(KEY_DIRECT_PLAY, false)
         _highVolumeBoost.value = prefs.getBoolean(KEY_DEFAULT_VOLUME, false)
         _asmrSound.value = prefs.getBoolean(KEY_ASMR_SOUND, true)
-        _cloudflareDns.value = prefs.getBoolean(KEY_CLOUDFLARE_DNS, true)
+        _dohProvider.value = DohProvider.CLOUDFLARE
+        _cloudflareDns.value = true
+    }
+
+    fun setDohProvider(context: Context, provider: DohProvider) {
+        _dohProvider.value = provider
+        _cloudflareDns.value = provider != DohProvider.NONE
+        CloudflareDns.clearCache()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_DOH_PROVIDER, provider.key)
+            .putBoolean(KEY_CLOUDFLARE_DNS, provider != DohProvider.NONE)
+            .apply()
     }
 
     fun setCloudflareDns(context: Context, enabled: Boolean) {
-        _cloudflareDns.value = enabled
-        CloudflareDns.clearCache()
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_CLOUDFLARE_DNS, enabled).apply()
+        setDohProvider(context, if (enabled) DohProvider.CLOUDFLARE else DohProvider.NONE)
     }
 
     fun setAsmrSound(context: Context, enabled: Boolean) {

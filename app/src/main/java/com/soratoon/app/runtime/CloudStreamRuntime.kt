@@ -65,7 +65,19 @@ class CloudStreamRuntime(private val context: Context) {
             "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/builds/Toonstream.cs3"
         const val TOONSTREAM_PLUGIN_NAME = "Toonstream"
 
-        val ALLOWED_PLUGINS = setOf(TARGET_PLUGIN_NAME.lowercase(), TOONSTREAM_PLUGIN_NAME.lowercase())
+        private const val JIOTV_FALLBACK_URL =
+            "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/builds/JioTVPlusProvider.cs3"
+        const val LIVE_PLUGIN_NAME = "JioTVPlusProvider"
+
+        private const val PLAYFY_FALLBACK_URL =
+            "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/builds/PlayFyProvider.cs3"
+        const val SONY_PLUGIN_NAME = "PlayFyProvider"
+
+        val ALLOWED_PLUGINS = setOf(
+            TARGET_PLUGIN_NAME.lowercase(),
+            TOONSTREAM_PLUGIN_NAME.lowercase(),
+            LIVE_PLUGIN_NAME.lowercase()
+        )
     }
 
     private val json = Json {
@@ -246,7 +258,20 @@ class CloudStreamRuntime(private val context: Context) {
                         defaultVersion = remoteCfg.animePluginVersion
                     )
                 }
-                listOf(castleDeferred.await(), toonDeferred.await())
+                val liveDeferred = this.async {
+                    runCatching {
+                        val url = remoteCfg.livePluginUrl.ifBlank { JIOTV_FALLBACK_URL }
+                        if (!url.endsWith(".m3u", ignoreCase = true) && !url.endsWith(".m3u8", ignoreCase = true)) {
+                            ensureDirectPlugin(
+                                targetName = LIVE_PLUGIN_NAME,
+                                cs3Url = url,
+                                repoUrl = remoteCfg.liveRepoUrl.ifBlank { CNC_REPO_URL },
+                                defaultVersion = remoteCfg.livePluginVersion
+                            )
+                        } else null
+                    }.getOrNull()
+                }
+                listOfNotNull(castleDeferred.await(), toonDeferred.await(), liveDeferred.await())
             }
         }
     }
@@ -277,6 +302,131 @@ class CloudStreamRuntime(private val context: Context) {
             repositoryUrl = repoUrl
         )
         return installPlugin(remote).getOrThrow()
+    }
+
+    suspend fun ensureSonyLivProvider(): MainAPI? = withContext(Dispatchers.IO) {
+        runCatching {
+            val existingProvider = _providers.value.firstOrNull {
+                it.name.equals("PlayFy", ignoreCase = true) ||
+                    (it.name.contains("PlayFy", ignoreCase = true) && !it.name.contains("Event", ignoreCase = true))
+            }
+            if (existingProvider != null) return@runCatching existingProvider
+
+            val installed = ensureDirectPlugin(
+                targetName = SONY_PLUGIN_NAME,
+                cs3Url = PLAYFY_FALLBACK_URL,
+                repoUrl = CNC_REPO_URL,
+                defaultVersion = 21
+            )
+            // PlayFyPlugin$load$1 registers PlayFy asynchronously after remote config fetch
+            repeat(24) {
+                val found = APIHolder.allProviders.firstOrNull {
+                    it.sourcePlugin == installed.filePath &&
+                        (it.name.equals("PlayFy", ignoreCase = true) ||
+                            (it.name.contains("PlayFy", ignoreCase = true) && !it.name.contains("Event", ignoreCase = true)))
+                } ?: APIHolder.allProviders.firstOrNull {
+                    it.name.equals("PlayFy", ignoreCase = true)
+                }
+                if (found != null) {
+                    refreshProviders()
+                    return@runCatching found
+                }
+                kotlinx.coroutines.delay(250)
+            }
+            refreshProviders()
+            _providers.value.firstOrNull {
+                it.sourcePlugin == installed.filePath || it.name.equals("PlayFy", ignoreCase = true)
+            }
+        }.getOrNull()
+    }
+
+    suspend fun fetchPlayFySonyChannels(): Pair<MainAPI, List<SearchResponse>>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val playFy = ensureSonyLivProvider() ?: return@runCatching null
+
+            // 1. Check existing mainPage entries first
+            val existingPages = playFy.mainPage
+            val sonyPage = existingPages.firstOrNull {
+                it.name.contains("SONY (IND)", ignoreCase = true)
+            } ?: existingPages.firstOrNull {
+                it.name.contains("SONYLIV", ignoreCase = true)
+            } ?: existingPages.firstOrNull {
+                it.name.contains("sony", ignoreCase = true)
+            }
+            if (sonyPage != null) {
+                val resp = playFy.getMainPage(1, MainPageRequest(sonyPage.name, sonyPage.data, sonyPage.horizontalImages))
+                val items = resp?.items?.flatMap { it.list }.orEmpty().distinctBy { it.url.ifBlank { it.name } }
+                if (items.isNotEmpty()) return@runCatching playFy to items
+            }
+
+            fun extractSonyCandidate(elem: Any?): Pair<String, String>? {
+                if (elem == null) return null
+                val raw = elem.toString()
+                if (!raw.contains("sony", ignoreCase = true)) return null
+                val cls = elem.javaClass
+                val nameVal = listOf("title", "name", "cat", "category", "providerName").firstNotNullOfOrNull { fieldName ->
+                    runCatching {
+                        cls.getDeclaredField(fieldName).apply { isAccessible = true }.get(elem) as? String
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                } ?: listOf("getTitle", "getName", "getCat", "getCategory").firstNotNullOfOrNull { methodName ->
+                    runCatching {
+                        cls.getMethod(methodName).invoke(elem) as? String
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                } ?: "Sony"
+                val idVal = listOf("id", "catLink", "url", "link").firstNotNullOfOrNull { fieldName ->
+                    runCatching {
+                        cls.getDeclaredField(fieldName).apply { isAccessible = true }.get(elem)?.toString()
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                } ?: listOf("getId", "getCatLink", "getUrl", "getLink").firstNotNullOfOrNull { methodName ->
+                    runCatching {
+                        cls.getMethod(methodName).invoke(elem)?.toString()
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                }
+                return if (!idVal.isNullOrBlank()) nameVal to idVal else null
+            }
+
+            val candidates = mutableListOf<Pair<String, String>>()
+
+            // 2. Inspect PlayFy's internal provider list fields
+            for (field in playFy.javaClass.declaredFields) {
+                field.isAccessible = true
+                val value = field.get(playFy) as? List<*> ?: continue
+                for (elem in value) {
+                    extractSonyCandidate(elem)?.let { candidates.add(it) }
+                }
+            }
+
+            // 3. Fallback: call PlayFyProviderManager.INSTANCE.fetchProviders(cont) directly
+            if (candidates.isEmpty()) {
+                runCatching {
+                    val pmClass = playFy.javaClass.classLoader?.loadClass("com.cncverse.PlayFyProviderManager")
+                    val pmInstance = pmClass?.getField("INSTANCE")?.get(null)
+                    val fetchMethod = pmClass?.methods?.firstOrNull {
+                        it.name == "fetchProviders" && it.parameterCount == 1
+                    }
+                    if (pmInstance != null && fetchMethod != null) {
+                        val listObj = kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn<Any?> { cont ->
+                            fetchMethod.invoke(pmInstance, cont)
+                        } as? List<*>
+                        listObj?.forEach { elem ->
+                            extractSonyCandidate(elem)?.let { candidates.add(it) }
+                        }
+                    }
+                }
+            }
+
+            val picked = candidates.firstOrNull { it.first.contains("SONY (IND)", ignoreCase = true) }
+                ?: candidates.firstOrNull { it.first.contains("SONYLIV", ignoreCase = true) }
+                ?: candidates.firstOrNull()
+
+            if (picked != null) {
+                val resp = playFy.getMainPage(1, MainPageRequest(picked.first, picked.second, false))
+                val items = resp?.items?.flatMap { it.list }.orEmpty().distinctBy { it.url.ifBlank { it.name } }
+                if (items.isNotEmpty()) return@runCatching playFy to items
+            }
+
+            null
+        }.getOrNull()
     }
 
     private fun loadSinglePlugin(pluginData: InstalledPlugin) {
@@ -355,23 +505,25 @@ class CloudStreamRuntime(private val context: Context) {
                 if (pages.isEmpty()) {
                     emptyList()
                 } else {
+                    val results = coroutineScope {
+                        pages.map { mp ->
+                            async {
+                                val req = MainPageRequest(
+                                    name = mp.name,
+                                    data = mp.data,
+                                    horizontalImages = mp.horizontalImages
+                                )
+                                runCatching {
+                                    provider.getMainPage(page, req)?.items.orEmpty()
+                                }
+                            }
+                        }.map { it.await() }
+                    }
                     val allLists = mutableListOf<HomePageList>()
                     var lastError: Throwable? = null
-                    for (mp in pages.take(6)) {
-                        val req = MainPageRequest(
-                            name = mp.name,
-                            data = mp.data,
-                            horizontalImages = mp.horizontalImages
-                        )
-                        try {
-                            val resp = provider.getMainPage(page, req)
-                            if (resp != null) {
-                                allLists.addAll(resp.items)
-                            }
-                        } catch (t: Throwable) {
-                            Log.w(TAG, "getMainPage failed for ${mp.name}", t)
-                            lastError = t
-                        }
+                    for (r in results) {
+                        r.onSuccess { allLists.addAll(it) }
+                        r.onFailure { lastError = it }
                     }
                     if (allLists.isEmpty() && lastError != null) {
                         throw lastError

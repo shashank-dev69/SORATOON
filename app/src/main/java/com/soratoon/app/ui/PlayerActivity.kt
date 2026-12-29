@@ -52,9 +52,13 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -95,6 +99,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
@@ -114,6 +119,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 @Serializable
 data class StreamOption(
@@ -121,7 +127,12 @@ data class StreamOption(
     val label: String,
     val quality: Int = 0,
     val referer: String? = null,
-    val headers: Map<String, String> = emptyMap()
+    val headers: Map<String, String> = emptyMap(),
+    val drmKid: String? = null,
+    val drmKey: String? = null,
+    val drmLicenseUrl: String? = null,
+    val drmKeysJson: String? = null,
+    val isDash: Boolean = false
 )
 
 @Serializable
@@ -147,6 +158,17 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_START_POS = "extra_start_pos"
 
         private val json = Json { ignoreUnknownKeys = true }
+
+        internal val sharedOkHttp: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .dns(com.soratoon.app.data.CloudflareDns)
+                .connectionPool(okhttp3.ConnectionPool(10, 5, java.util.concurrent.TimeUnit.MINUTES))
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+        }
 
         fun launch(
             context: Context,
@@ -272,7 +294,10 @@ private fun VlcStylePlayerScreen(
         )
     }
 
-    var isPlaying by remember { mutableStateOf(true) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var playbackError by remember { mutableStateOf<String?>(null) }
+    var triedIndices by remember { mutableStateOf(setOf<Int>()) }
     var currentPos by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var tracks by remember { mutableStateOf(Tracks.EMPTY) }
@@ -284,20 +309,39 @@ private fun VlcStylePlayerScreen(
         mutableFloatStateOf(if (AppSettings.highVolumeBoost.value) 1.0f else 0.85f)
     }
 
-    val okHttp = remember {
-        OkHttpClient.Builder()
-            .dns(com.soratoon.app.data.CloudflareDns)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
-    }
+    val okHttp = remember { PlayerActivity.sharedOkHttp }
 
     val haptics = LocalHapticFeedback.current
 
     val player = remember {
-        ExoPlayer.Builder(context).build().apply {
-            setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        val trackSelector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context).apply {
+            parameters = buildUponParameters()
+                .setMaxAudioBitrate(Int.MAX_VALUE)
+                .setMaxAudioChannelCount(Int.MAX_VALUE)
+                .setExceedAudioConstraintsIfNecessary(true)
+                .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                .setAllowAudioMixedSampleRateAdaptiveness(true)
+                .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                .setAllowVideoNonSeamlessAdaptiveness(true)
+                .setForceHighestSupportedBitrate(false)
+                .build()
         }
+        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                1_500,
+                15_000,
+                300,
+                750
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        ExoPlayer.Builder(context)
+            .setTrackSelector(trackSelector)
+            .setLoadControl(loadControl)
+            .build()
+            .apply {
+                setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            }
     }
 
     var seekIndicatorText by remember { mutableStateOf<String?>(null) }
@@ -309,12 +353,10 @@ private fun VlcStylePlayerScreen(
     var scrubFraction by remember { mutableFloatStateOf(0f) }
 
     BackHandler(enabled = activeSheet != PlayerSheet.NONE) {
-        AsmrSound.playTap()
         activeSheet = PlayerSheet.NONE
     }
 
     fun triggerSmoothSeek(deltaMs: Long) {
-        AsmrSound.playTap()
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val base = player.currentPosition.coerceAtLeast(0L)
         val maxDur = player.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
@@ -353,14 +395,28 @@ private fun VlcStylePlayerScreen(
         )
     }
 
-    fun loadStreamAt(index: Int, seekToMs: Long) {
+    fun loadStreamAt(index: Int, seekToMs: Long, resetTried: Boolean = false) {
         val stream = streams.getOrNull(index) ?: return
+        playbackError = null
+        isBuffering = true
+        triedIndices = if (resetTried) setOf(index) else (triedIndices + index)
+
+        val effectiveUserAgent = stream.headers.entries
+            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+            ?: USER_AGENT
+
         val headerMap = buildMap {
-            put("User-Agent", USER_AGENT)
             if (!stream.referer.isNullOrBlank()) put("Referer", stream.referer)
-            putAll(stream.headers)
+            stream.headers.forEach { (k, v) ->
+                if (!k.equals("User-Agent", ignoreCase = true) && v.isNotBlank()) {
+                    put(k, v)
+                }
+            }
         }
         val okHttpFactory = OkHttpDataSource.Factory(okHttp)
+            .setUserAgent(effectiveUserAgent)
             .setDefaultRequestProperties(headerMap)
         val dataSourceFactory = DefaultDataSource.Factory(context, okHttpFactory)
 
@@ -377,12 +433,40 @@ private fun VlcStylePlayerScreen(
                 .build()
         }
 
-        val mediaItem = MediaItem.Builder()
+        val mediaItemBuilder = MediaItem.Builder()
             .setUri(stream.url)
             .setSubtitleConfigurations(subConfigs)
-            .build()
 
-        val mediaSource = DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
+        if (stream.isDash || stream.url.contains(".mpd", ignoreCase = true)) {
+            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+        } else if (stream.url.contains(".m3u8", ignoreCase = true)) {
+            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+
+        if (!stream.drmLicenseUrl.isNullOrBlank()) {
+            mediaItemBuilder.setDrmConfiguration(
+                MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
+                    .setLicenseUri(stream.drmLicenseUrl)
+                    .build()
+            )
+        }
+
+        val mediaItem = mediaItemBuilder.build()
+        val sourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+
+        val clearKeyJson = buildClearKeyJson(stream)
+        if (clearKeyJson != null) {
+            val callback = androidx.media3.exoplayer.drm.LocalMediaDrmCallback(clearKeyJson.toByteArray())
+            val drmManager = androidx.media3.exoplayer.drm.DefaultDrmSessionManager.Builder()
+                .setUuidAndExoMediaDrmProvider(
+                    C.CLEARKEY_UUID,
+                    androidx.media3.exoplayer.drm.FrameworkMediaDrm.DEFAULT_PROVIDER
+                )
+                .build(callback)
+            sourceFactory.setDrmSessionManagerProvider { drmManager }
+        }
+
+        val mediaSource = sourceFactory.createMediaSource(mediaItem)
         player.setMediaSource(mediaSource)
         player.prepare()
         if (seekToMs > 0L) player.seekTo(seekToMs)
@@ -391,14 +475,40 @@ private fun VlcStylePlayerScreen(
     }
 
     LaunchedEffect(Unit) {
-        loadStreamAt(currentStreamIndex, startPositionMs)
+        loadStreamAt(currentStreamIndex, startPositionMs, resetTried = true)
     }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
-                if (!playing) persistProgress()
+                if (playing) {
+                    isBuffering = false
+                    playbackError = null
+                } else {
+                    persistProgress()
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    playbackError = null
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val nextIndex = streams.indices.firstOrNull { it !in triedIndices }
+                if (nextIndex != null) {
+                    currentStreamIndex = nextIndex
+                    loadStreamAt(nextIndex, 0L, resetTried = false)
+                } else {
+                    isBuffering = false
+                    isPlaying = false
+                    playbackError = error.cause?.localizedMessage
+                        ?: error.message
+                        ?: "Stream playback failed (${error.errorCodeName})"
+                }
             }
 
             override fun onTracksChanged(newTracks: Tracks) {
@@ -440,8 +550,7 @@ private fun VlcStylePlayerScreen(
             .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = {
-                        AsmrSound.playTap()
-                        controlsVisible = !controlsVisible
+                                        controlsVisible = !controlsVisible
                     },
                     onDoubleTap = { offset ->
                         if (offset.x < containerWidthPx * 0.45f) {
@@ -449,8 +558,7 @@ private fun VlcStylePlayerScreen(
                         } else if (offset.x > containerWidthPx * 0.55f) {
                             triggerSmoothSeek(10_000L)
                         } else {
-                            AsmrSound.playTap()
-                            if (player.isPlaying) player.pause() else player.play()
+                                                if (player.isPlaying) player.pause() else player.play()
                         }
                     }
                 )
@@ -473,6 +581,69 @@ private fun VlcStylePlayerScreen(
                 view.resizeMode = resizeMode
             }
         )
+
+        if (isBuffering && playbackError == null) {
+            CircularProgressIndicator(
+                color = Color(0xFFE50914),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(44.dp)
+            )
+        }
+
+        if (playbackError != null) {
+            Surface(
+                color = Color(0xFF141824).copy(alpha = 0.94f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 32.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Stream Error",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
+                    Text(
+                        text = playbackError.orEmpty(),
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 12.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                                        loadStreamAt(currentStreamIndex, 0L, resetTried = true)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914))
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry", color = Color.White, fontSize = 13.sp)
+                        }
+                        if (streams.size > 1) {
+                            Button(
+                                onClick = {
+                                                                val next = (currentStreamIndex + 1) % streams.size
+                                    currentStreamIndex = next
+                                    loadStreamAt(next, 0L, resetTried = true)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2A2F3D))
+                            ) {
+                                Text("Next Stream", color = Color.White, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // ASMR Floating Rewind / Fast-Forward Feedback Pill
         AnimatedVisibility(
@@ -605,55 +776,56 @@ private fun VlcStylePlayerScreen(
                 }
 
                 // Center Play / Pause / Seek 10s (ASMR smooth)
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(28.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = { triggerSmoothSeek(-10_000L) },
-                        modifier = Modifier
-                            .size(56.dp)
-                            .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                if (playbackError == null && !isBuffering) {
+                    Row(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalArrangement = Arrangement.spacedBy(28.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.Default.Replay10,
-                            contentDescription = "Rewind 10s",
-                            tint = Color.White,
-                            modifier = Modifier.size(34.dp)
-                        )
-                    }
+                        IconButton(
+                            onClick = { triggerSmoothSeek(-10_000L) },
+                            modifier = Modifier
+                                .size(56.dp)
+                                .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                        ) {
+                            Icon(
+                                Icons.Default.Replay10,
+                                contentDescription = "Rewind 10s",
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
 
-                    IconButton(
-                        onClick = {
-                            AsmrSound.playTap()
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (player.isPlaying) player.pause() else player.play()
-                        },
-                        modifier = Modifier
-                            .size(70.dp)
-                            .background(Color(0xFFE50914).copy(alpha = 0.90f), CircleShape)
-                    ) {
-                        Icon(
-                            if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Play/Pause",
-                            tint = Color.White,
-                            modifier = Modifier.size(40.dp)
-                        )
-                    }
+                        IconButton(
+                            onClick = {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (player.isPlaying) player.pause() else player.play()
+                            },
+                            modifier = Modifier
+                                .size(70.dp)
+                                .background(Color(0xFFE50914).copy(alpha = 0.90f), CircleShape)
+                        ) {
+                            Icon(
+                                if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = "Play/Pause",
+                                tint = Color.White,
+                                modifier = Modifier.size(40.dp)
+                            )
+                        }
 
-                    IconButton(
-                        onClick = { triggerSmoothSeek(10_000L) },
-                        modifier = Modifier
-                            .size(56.dp)
-                            .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                    ) {
-                        Icon(
-                            Icons.Default.Forward10,
-                            contentDescription = "Forward 10s",
-                            tint = Color.White,
-                            modifier = Modifier.size(34.dp)
-                        )
+                        IconButton(
+                            onClick = { triggerSmoothSeek(10_000L) },
+                            modifier = Modifier
+                                .size(56.dp)
+                                .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                        ) {
+                            Icon(
+                                Icons.Default.Forward10,
+                                contentDescription = "Forward 10s",
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
                     }
                 }
 
@@ -694,8 +866,7 @@ private fun VlcStylePlayerScreen(
                                     val target = (scrubFraction * duration).toLong()
                                     player.seekTo(target)
                                     currentPos = target
-                                    AsmrSound.playTap()
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
                                 isScrubbing = false
                             },
@@ -722,19 +893,19 @@ private fun VlcStylePlayerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val currentStream = streams.getOrNull(currentStreamIndex)
-                        val qualityBadge = if ((currentStream?.quality ?: 0) > 0) {
+                        val videoGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+                        val hasVideoOverride = player.trackSelectionParameters.overrides.values
+                            .any { it.type == C.TRACK_TYPE_VIDEO }
+                        val selectedVideoHeight = videoGroups
+                            .flatMap { g -> (0 until g.length).filter { g.isTrackSelected(it) }.map { g.getTrackFormat(it).height } }
+                            .firstOrNull { it > 0 }
+                        val qualityBadge = if (mode == "LIVE_CHANNELS") {
+                            if (hasVideoOverride && selectedVideoHeight != null) "${selectedVideoHeight}p" else "Auto"
+                        } else if ((currentStream?.quality ?: 0) > 0) {
                             "${currentStream?.quality}p"
                         } else {
                             "Quality"
                         }
-
-                        PlayerBottomButton(
-                            icon = if (systemVol == 0) Icons.AutoMirrored.Filled.VolumeOff
-                            else if (systemVol < maxSystemVolume / 2) Icons.AutoMirrored.Filled.VolumeDown
-                            else Icons.AutoMirrored.Filled.VolumeUp,
-                            label = "Vol ${(systemVol * 100) / maxSystemVolume}%",
-                            onClick = { activeSheet = PlayerSheet.VOLUME }
-                        )
 
                         PlayerBottomButton(
                             icon = Icons.Default.HighQuality,
@@ -885,31 +1056,107 @@ private fun VlcStylePlayerScreen(
         }
 
         PlayerSheet.QUALITY -> {
+            val videoGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+            val hasVideoOverride = player.trackSelectionParameters.overrides.values
+                .any { it.type == C.TRACK_TYPE_VIDEO }
             AlertDialog(
                 onDismissRequest = { activeSheet = PlayerSheet.NONE },
                 title = { Text("Picture Quality") },
                 text = {
-                    LazyColumn {
-                        itemsIndexed(streams) { idx, stream ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        val pos = player.currentPosition
-                                        currentStreamIndex = idx
-                                        loadStreamAt(idx, pos)
-                                        activeSheet = PlayerSheet.NONE
+                    if (mode == "LIVE_CHANNELS") {
+                        val trackItems = videoGroups.flatMap { group ->
+                            (0 until group.length).map { tIdx ->
+                                Triple(group, tIdx, group.getTrackFormat(tIdx))
+                            }
+                        }.sortedByDescending { it.third.height }
+
+                        if (trackItems.isEmpty()) {
+                            Text("Quality options loading...")
+                        } else {
+                            LazyColumn {
+                                item {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                player.trackSelectionParameters = player.trackSelectionParameters
+                                                    .buildUpon()
+                                                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                                    .build()
+                                                activeSheet = PlayerSheet.NONE
+                                            }
+                                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Auto (Recommended)",
+                                            modifier = Modifier.weight(1f),
+                                            color = if (!hasVideoOverride) Color(0xFF9D4EDD) else Color.White
+                                        )
+                                        if (!hasVideoOverride) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF9D4EDD))
+                                        }
                                     }
-                                    .padding(vertical = 10.dp, horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = stream.label,
-                                    modifier = Modifier.weight(1f),
-                                    color = if (idx == currentStreamIndex) Color(0xFF9D4EDD) else Color.White
-                                )
-                                if (idx == currentStreamIndex) {
-                                    Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF9D4EDD))
+                                }
+                                items(trackItems.size) { idx ->
+                                    val (group, tIdx, format) = trackItems[idx]
+                                    val selected = hasVideoOverride && group.isTrackSelected(tIdx)
+                                    val resLabel = if (format.height > 0) {
+                                        val kbps = if (format.bitrate > 0) " (${format.bitrate / 1000} kbps)" else ""
+                                        "${format.height}p$kbps"
+                                    } else {
+                                        "Track ${idx + 1}"
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                player.trackSelectionParameters = player.trackSelectionParameters
+                                                    .buildUpon()
+                                                    .setOverrideForType(
+                                                        TrackSelectionOverride(group.mediaTrackGroup, tIdx)
+                                                    )
+                                                    .build()
+                                                activeSheet = PlayerSheet.NONE
+                                            }
+                                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = resLabel,
+                                            modifier = Modifier.weight(1f),
+                                            color = if (selected) Color(0xFF9D4EDD) else Color.White
+                                        )
+                                        if (selected) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF9D4EDD))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        LazyColumn {
+                            itemsIndexed(streams) { idx, stream ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val pos = player.currentPosition
+                                            currentStreamIndex = idx
+                                            loadStreamAt(idx, pos)
+                                            activeSheet = PlayerSheet.NONE
+                                        }
+                                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = stream.label,
+                                        modifier = Modifier.weight(1f),
+                                        color = if (idx == currentStreamIndex) Color(0xFF9D4EDD) else Color.White
+                                    )
+                                    if (idx == currentStreamIndex) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF9D4EDD))
+                                    }
                                 }
                             }
                         }
@@ -1088,5 +1335,32 @@ private fun formatMs(ms: Long): String {
         String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
     } else {
         String.format(Locale.US, "%02d:%02d", m, s)
+    }
+}
+
+private fun buildClearKeyJson(stream: StreamOption): String? {
+    if (!stream.drmKeysJson.isNullOrBlank()) {
+        return stream.drmKeysJson
+    }
+    val kidRaw = stream.drmKid?.trim().orEmpty()
+    val keyRaw = stream.drmKey?.trim().orEmpty()
+    if (kidRaw.isBlank() || keyRaw.isBlank()) return null
+    val kidB64 = normalizeClearKeyValue(kidRaw)
+    val keyB64 = normalizeClearKeyValue(keyRaw)
+    return """{"keys":[{"kty":"oct","kid":"$kidB64","k":"$keyB64"}],"type":"temporary"}"""
+}
+
+private fun normalizeClearKeyValue(input: String): String {
+    val hexRegex = Regex("^[0-9a-fA-F]{32}$")
+    return if (hexRegex.matches(input)) {
+        val bytes = ByteArray(16) { idx ->
+            input.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
+        }
+        android.util.Base64.encodeToString(
+            bytes,
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
+        )
+    } else {
+        input.trimEnd('=')
     }
 }

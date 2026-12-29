@@ -2,6 +2,7 @@ package com.soratoon.app
 
 import android.app.Application
 import com.soratoon.app.runtime.CloudStreamRuntime
+import kotlinx.coroutines.launch
 
 class SoratoonApp : Application() {
     lateinit var runtime: CloudStreamRuntime
@@ -30,14 +31,29 @@ class SoratoonApp : Application() {
         }
         coil.Coil.setImageLoader {
             coil.ImageLoader.Builder(this)
+                .crossfade(false)
+                .memoryCache {
+                    coil.memory.MemoryCache.Builder(this)
+                        .maxSizePercent(0.25)
+                        .build()
+                }
+                .diskCache {
+                    coil.disk.DiskCache.Builder()
+                        .directory(cacheDir.resolve("image_cache"))
+                        .maxSizeBytes(128L * 1024 * 1024)
+                        .build()
+                }
                 .okHttpClient {
                     okhttp3.OkHttpClient.Builder()
                         .dns(com.soratoon.app.data.CloudflareDns)
+                        .connectionPool(okhttp3.ConnectionPool(10, 5, java.util.concurrent.TimeUnit.MINUTES))
                         .build()
                 }
                 .build()
         }
         runtime = CloudStreamRuntime(this)
-        runtime.loadAllInstalledPlugins()
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runtime.loadAllInstalledPlugins()
+        }
     }
 }

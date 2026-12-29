@@ -50,9 +50,11 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircleOutline
+import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -117,6 +119,7 @@ import coil.compose.AsyncImage
 import com.lagradost.cloudstream3.AnimeLoadResponse
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.Episode
+import com.lagradost.cloudstream3.LiveStreamLoadResponse
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MovieLoadResponse
 import com.lagradost.cloudstream3.SearchResponse
@@ -132,6 +135,7 @@ import com.soratoon.app.ui.SoratoonViewModel
 import com.soratoon.app.ui.asmrClickable
 
 private val NetflixRed = Color(0xFFE50914)
+private val CrunchyrollOrange = Color(0xFFF47521)
 private val NetflixDarkSurface = Color(0xFF141414)
 private val NetflixButtonGray = Color(0xFF2B2B2E)
 private val SoratoonPurple = Color(0xFFE50914)
@@ -280,12 +284,13 @@ fun SoratoonRoot(vm: SoratoonViewModel) {
                     }
                 },
                 actions = {
-                    // Top Mode Button: ANIME / EVERYTHING
+                    // Top Mode Button: ANIME / EVERYTHING / LIVE CHANNELS
+                    val modeAccent = if (contentMode == ContentMode.ANIME) CrunchyrollOrange else NetflixRed
                     Box {
                         Surface(
                             shape = RoundedCornerShape(20.dp),
-                            color = Color(0xFF1F1F29),
-                            border = BorderStroke(1.dp, NetflixRed.copy(alpha = 0.65f)),
+                            color = if (contentMode == ContentMode.ANIME) Color(0xFF231914) else Color(0xFF1F1F29),
+                            border = BorderStroke(1.dp, modeAccent.copy(alpha = 0.8f)),
                             modifier = Modifier
                                 .padding(end = 4.dp)
                                 .asmrClickable { modeMenuExpanded = true }
@@ -305,7 +310,7 @@ fun SoratoonRoot(vm: SoratoonViewModel) {
                                 Icon(
                                     Icons.Default.ArrowDropDown,
                                     contentDescription = "Switch Mode",
-                                    tint = NetflixRed,
+                                    tint = modeAccent,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -321,11 +326,11 @@ fun SoratoonRoot(vm: SoratoonViewModel) {
                                     Text(
                                         "ANIME",
                                         fontWeight = FontWeight.Bold,
-                                        color = if (contentMode == ContentMode.ANIME) NetflixRed else Color.White
+                                        color = if (contentMode == ContentMode.ANIME) CrunchyrollOrange else Color.White
                                     )
                                 },
                                 trailingIcon = if (contentMode == ContentMode.ANIME) {
-                                    { Icon(Icons.Default.Check, contentDescription = null, tint = NetflixRed) }
+                                    { Icon(Icons.Default.Check, contentDescription = null, tint = CrunchyrollOrange) }
                                 } else null,
                                 onClick = {
                                     AsmrSound.playTap()
@@ -350,13 +355,34 @@ fun SoratoonRoot(vm: SoratoonViewModel) {
                                     modeMenuExpanded = false
                                 }
                             )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "LIVE CHANNELS",
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (contentMode == ContentMode.LIVE_CHANNELS) NetflixRed else Color.White
+                                    )
+                                },
+                                trailingIcon = if (contentMode == ContentMode.LIVE_CHANNELS) {
+                                    { Icon(Icons.Default.Check, contentDescription = null, tint = NetflixRed) }
+                                } else null,
+                                onClick = {
+                                    AsmrSound.playTap()
+                                    vm.setContentMode(ContentMode.LIVE_CHANNELS)
+                                    modeMenuExpanded = false
+                                }
+                            )
                         }
                     }
 
                     if (selectedTab == 0) {
                         IconButton(onClick = {
                             AsmrSound.playTap()
-                            vm.loadHome()
+                            if (contentMode == ContentMode.LIVE_CHANNELS && vm.m3uModeActive.value) {
+                                vm.toggleM3uMode(true)
+                            } else {
+                                vm.loadHome()
+                            }
                         }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color.White)
                         }
@@ -522,6 +548,30 @@ fun HomeTab(vm: SoratoonViewModel) {
     val contentMode by vm.contentMode.collectAsState()
     val continueList by vm.continueWatching.collectAsState()
     val myList by vm.myList.collectAsState()
+    val m3uModeActive by vm.m3uModeActive.collectAsState()
+    val m3uPlaylist by vm.m3uPlaylist.collectAsState()
+    val m3uLoading by vm.m3uLoading.collectAsState()
+    val m3uError by vm.m3uError.collectAsState()
+    val m3uCurrentUrl by vm.m3uCurrentUrl.collectAsState()
+    val selectedLiveCategory by vm.selectedLiveCategory.collectAsState()
+
+    if (contentMode == ContentMode.LIVE_CHANNELS) {
+        LiveChannelsHomeScreen(
+            vm = vm,
+            selected = selected,
+            homeLists = homeLists,
+            homeLoading = loading,
+            bootstrapping = bootstrapping,
+            bootstrapError = bootstrapError,
+            m3uModeActive = m3uModeActive,
+            m3uPlaylist = m3uPlaylist,
+            m3uLoading = m3uLoading,
+            m3uError = m3uError,
+            m3uCurrentUrl = m3uCurrentUrl,
+            selectedCategory = selectedLiveCategory
+        )
+        return
+    }
 
     if (selected == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -639,6 +689,25 @@ fun HomeTab(vm: SoratoonViewModel) {
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp, vertical = 18.dp)
                     ) {
+                        val isAnimeMode = contentMode == ContentMode.ANIME
+                        val animeAccent = if (isAnimeMode) CrunchyrollOrange else NetflixRed
+                        if (isAnimeMode) {
+                            Surface(
+                                color = CrunchyrollOrange.copy(alpha = 0.2f),
+                                shape = RoundedCornerShape(4.dp),
+                                border = BorderStroke(1.dp, CrunchyrollOrange.copy(alpha = 0.7f)),
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            ) {
+                                Text(
+                                    text = "CRUNCHYROLL • SUB | DUB",
+                                    color = CrunchyrollOrange,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 1.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                         Text(
                             text = featured.name,
                             style = MaterialTheme.typography.headlineSmall,
@@ -652,11 +721,11 @@ fun HomeTab(vm: SoratoonViewModel) {
                         Text(
                             text = firstSection.name,
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.LightGray
+                            color = if (isAnimeMode) CrunchyrollOrange else Color.LightGray
                         )
                         Spacer(Modifier.height(16.dp))
 
-                        // Netflix 3-action row: + My List | Play | Info
+                        // Action row: + My List | Play / Watch Now | Info
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -681,14 +750,14 @@ fun HomeTab(vm: SoratoonViewModel) {
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    if (inMyList) "Saved" else "My List",
+                                    if (inMyList) "In Watchlist" else if (isAnimeMode) "Watchlist" else "My List",
                                     color = Color.White,
                                     fontSize = 12.sp
                                 )
                             }
 
                             Surface(
-                                color = Color.White,
+                                color = if (isAnimeMode) CrunchyrollOrange else Color.White,
                                 shape = RoundedCornerShape(6.dp),
                                 modifier = Modifier.asmrClickable {
                                     selected?.let { p -> vm.openDetail(p, featured) }
@@ -706,7 +775,7 @@ fun HomeTab(vm: SoratoonViewModel) {
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Text(
-                                        "Play",
+                                        if (isAnimeMode) "Watch Now" else "Play",
                                         color = Color.Black,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 15.sp
@@ -749,7 +818,7 @@ fun HomeTab(vm: SoratoonViewModel) {
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(continueList) { cw ->
+                    items(continueList, key = { it.id }) { cw ->
                         Column(
                             modifier = Modifier
                                 .width(126.dp)
@@ -788,7 +857,7 @@ fun HomeTab(vm: SoratoonViewModel) {
                                         modifier = Modifier.size(28.dp)
                                     )
                                 }
-                                // Red Netflix progress bar at bottom
+                                // Progress bar at bottom (Crunchyroll Orange in ANIME, Netflix Red otherwise)
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.BottomStart)
@@ -800,7 +869,7 @@ fun HomeTab(vm: SoratoonViewModel) {
                                         modifier = Modifier
                                             .fillMaxWidth(cw.progressFraction.coerceAtLeast(0.05f))
                                             .height(4.dp)
-                                            .background(NetflixRed)
+                                            .background(if (contentMode == ContentMode.ANIME) CrunchyrollOrange else NetflixRed)
                                     )
                                 }
                             }
@@ -820,7 +889,7 @@ fun HomeTab(vm: SoratoonViewModel) {
         }
 
         // Netflix-style Horizontal Carousels
-        items(homeLists) { section ->
+        items(homeLists, key = { it.name }, contentType = { "carousel" }) { section ->
             Text(
                 text = section.name,
                 style = MaterialTheme.typography.titleMedium,
@@ -832,7 +901,7 @@ fun HomeTab(vm: SoratoonViewModel) {
                 contentPadding = PaddingValues(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(section.list) { item ->
+                items(section.list, key = { "${section.name}_${it.url}_${it.name}" }, contentType = { "media_card" }) { item ->
                     NetflixMediaCard(item = item) {
                         selected?.let { p -> vm.openDetail(p, item) }
                     }
@@ -843,11 +912,338 @@ fun HomeTab(vm: SoratoonViewModel) {
 }
 
 @Composable
+fun LiveChannelsHomeScreen(
+    vm: SoratoonViewModel,
+    selected: com.lagradost.cloudstream3.MainAPI?,
+    homeLists: List<com.lagradost.cloudstream3.HomePageList>,
+    homeLoading: Boolean,
+    bootstrapping: Boolean,
+    bootstrapError: String?,
+    m3uModeActive: Boolean,
+    m3uPlaylist: com.soratoon.app.data.M3uPlaylistResult?,
+    m3uLoading: Boolean,
+    m3uError: String?,
+    m3uCurrentUrl: String,
+    selectedCategory: String?
+) {
+    var showM3uUrlDialog by remember { mutableStateOf(false) }
+
+    val categories: List<String> = if (m3uModeActive) {
+        m3uPlaylist?.categories.orEmpty()
+    } else {
+        homeLists.map { it.name }.distinct()
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (categories.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    FilterChip(
+                        selected = selectedCategory == null,
+                        onClick = {
+                            AsmrSound.playTap()
+                            vm.setSelectedLiveCategory(null)
+                        },
+                        label = { Text("All (${categories.size})") }
+                    )
+                }
+                items(categories) { cat ->
+                    FilterChip(
+                        selected = selectedCategory == cat,
+                        onClick = {
+                            AsmrSound.playTap()
+                            vm.setSelectedLiveCategory(if (selectedCategory == cat) null else cat)
+                        },
+                        label = { Text(cat) }
+                    )
+                }
+            }
+        }
+
+        if (m3uModeActive) {
+            when {
+                m3uLoading -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = NetflixRed)
+                            Spacer(Modifier.height(10.dp))
+                            Text("Loading Live Channels...", color = Color.Gray)
+                        }
+                    }
+                }
+                m3uError != null -> {
+                    Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(m3uError, color = Color(0xFFFF6B6B), textAlign = TextAlign.Center)
+                            Spacer(Modifier.height(12.dp))
+                            Button(
+                                onClick = { vm.toggleM3uMode(true) },
+                                colors = ButtonDefaults.buttonColors(containerColor = NetflixRed)
+                            ) { Text("Retry") }
+                        }
+                    }
+                }
+                m3uPlaylist != null -> {
+                    if (selectedCategory != null) {
+                        val channels = m3uPlaylist.channelsByCategory[selectedCategory].orEmpty()
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 112.dp),
+                            contentPadding = PaddingValues(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(channels, key = { "${selectedCategory}_${it.name}" }) { ch ->
+                                LiveChannelCard(name = ch.name, logoUrl = ch.logoUrl) {
+                                    vm.playM3uChannel(ch)
+                                }
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 24.dp)
+                        ) {
+                            items(m3uPlaylist.categories, key = { it }) { cat ->
+                                val list = m3uPlaylist.channelsByCategory[cat].orEmpty()
+                                Text(
+                                    text = "$cat (${list.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp)
+                                )
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(list, key = { "${cat}_${it.name}" }) { ch ->
+                                        LiveChannelCard(name = ch.name, logoUrl = ch.logoUrl) {
+                                            vm.playM3uChannel(ch)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            when {
+                selected == null -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                            if (bootstrapping) {
+                                CircularProgressIndicator(color = NetflixRed)
+                                Spacer(Modifier.height(10.dp))
+                                Text("Loading Live Channels...", color = Color.Gray)
+                            } else {
+                                Text(
+                                    bootstrapError ?: "Unable to load Live plugin.",
+                                    color = Color(0xFFFF6B6B),
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = { vm.retryBootstrap() },
+                                        colors = ButtonDefaults.buttonColors(containerColor = NetflixRed)
+                                    ) { Text("Retry") }
+                                    OutlinedButton(onClick = { vm.toggleM3uMode(true) }) {
+                                        Text("Open M3U Player")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                homeLoading -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = NetflixRed)
+                    }
+                }
+                homeLists.isEmpty() -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("No live channels loaded.", color = Color.Gray)
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = { vm.toggleM3uMode(true) },
+                                colors = ButtonDefaults.buttonColors(containerColor = NetflixRed)
+                            ) { Text("Switch to Built-in M3U Player") }
+                        }
+                    }
+                }
+                selectedCategory != null -> {
+                    val itemsInCat = homeLists
+                        .filter { it.name == selectedCategory }
+                        .flatMap { it.list }
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 112.dp),
+                        contentPadding = PaddingValues(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(itemsInCat) { item ->
+                            LiveChannelCard(name = item.name, logoUrl = item.posterUrl) {
+                                vm.openDetail(selected, item)
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 24.dp)
+                    ) {
+                        items(homeLists) { section ->
+                            Text(
+                                text = "${section.name} (${section.list.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp)
+                            )
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(section.list) { item ->
+                                    LiveChannelCard(name = item.name, logoUrl = item.posterUrl) {
+                                        vm.openDetail(selected, item)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showM3uUrlDialog) {
+        var input by remember {
+            mutableStateOf(
+                m3uCurrentUrl.ifBlank {
+                    com.soratoon.app.data.RemoteConfigManager.config.value.liveM3uUrl
+                        .ifBlank { "https://sxcce.dpdns.org/jtv.m3u" }
+                }
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { showM3uUrlDialog = false },
+            title = { Text("Built-in M3U Player") },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    label = { Text("Paste .m3u / .m3u8 playlist URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        AsmrSound.playTap()
+                        vm.toggleM3uMode(true, input)
+                        showM3uUrlDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = NetflixRed)
+                ) { Text("Load Channels") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showM3uUrlDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+fun LiveChannelCard(
+    name: String,
+    logoUrl: String?,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(114.dp)
+            .asmrClickable(scaleDown = 0.94f, onClick = onClick)
+    ) {
+        Card(
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF18181D)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(82.dp)
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (!logoUrl.isNullOrBlank()) {
+                    val imgCtx = LocalContext.current
+                    val req = remember(logoUrl) {
+                        coil.request.ImageRequest.Builder(imgCtx)
+                            .data(logoUrl)
+                            .size(240, 180)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = req,
+                        contentDescription = name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(8.dp)
+                    )
+                } else {
+                    Text(
+                        name.take(3).uppercase(),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.LightGray
+                    )
+                }
+                Surface(
+                    color = NetflixRed,
+                    shape = RoundedCornerShape(3.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                ) {
+                    Text(
+                        "LIVE",
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = name,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            color = Color(0xFFE5E5E5),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 fun SearchTab(vm: SoratoonViewModel) {
     var query by remember { mutableStateOf("") }
     val results by vm.searchResults.collectAsState()
     val searching by vm.searching.collectAsState()
     val contentMode by vm.contentMode.collectAsState()
+    val m3uModeActive by vm.m3uModeActive.collectAsState()
+    val m3uPlaylist by vm.m3uPlaylist.collectAsState()
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -861,8 +1257,11 @@ fun SearchTab(vm: SoratoonViewModel) {
                 onValueChange = { query = it },
                 placeholder = {
                     Text(
-                        if (contentMode == ContentMode.ANIME) "Search anime on Toonstream..."
-                        else "Search movies & series..."
+                        when (contentMode) {
+                            ContentMode.ANIME -> "Search anime on Toonstream..."
+                            ContentMode.LIVE_CHANNELS -> "Search live channels..."
+                            ContentMode.EVERYTHING -> "Search movies & series..."
+                        }
                     )
                 },
                 singleLine = true,
@@ -873,7 +1272,9 @@ fun SearchTab(vm: SoratoonViewModel) {
             Button(
                 onClick = {
                     AsmrSound.playTap()
-                    vm.search(query)
+                    if (!(contentMode == ContentMode.LIVE_CHANNELS && m3uModeActive)) {
+                        vm.search(query)
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = NetflixRed),
                 shape = RoundedCornerShape(12.dp),
@@ -883,7 +1284,24 @@ fun SearchTab(vm: SoratoonViewModel) {
             }
         }
 
-        if (searching) {
+        if (contentMode == ContentMode.LIVE_CHANNELS && m3uModeActive && m3uPlaylist != null) {
+            val filtered = m3uPlaylist?.allChannels.orEmpty().filter {
+                query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) ||
+                    it.group.contains(query.trim(), ignoreCase = true)
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 112.dp),
+                contentPadding = PaddingValues(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(filtered) { ch ->
+                    LiveChannelCard(name = ch.name, logoUrl = ch.logoUrl) {
+                        vm.playM3uChannel(ch)
+                    }
+                }
+            }
+        } else if (searching) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = NetflixRed)
             }
@@ -914,7 +1332,7 @@ fun SettingsTab(vm: SoratoonViewModel) {
     val directPlay by AppSettings.directPlay.collectAsState()
     val asmrSound by AppSettings.asmrSound.collectAsState()
     val highVolume by AppSettings.highVolumeBoost.collectAsState()
-    val cloudflareDns by AppSettings.cloudflareDns.collectAsState()
+    val dohProvider by AppSettings.dohProvider.collectAsState()
 
     var currentPage by remember { mutableStateOf(SettingsPage.ROOT) }
     BackHandler(enabled = currentPage != SettingsPage.ROOT) {
@@ -923,6 +1341,7 @@ fun SettingsTab(vm: SoratoonViewModel) {
     }
     var showQualityDialog by remember { mutableStateOf(false) }
     var showResizeDialog by remember { mutableStateOf(false) }
+    var showDohDialog by remember { mutableStateOf(false) }
     var cacheCleared by remember { mutableStateOf(false) }
 
     val infiniteTransition = rememberInfiniteTransition(label = "shashank_glow")
@@ -976,17 +1395,6 @@ fun SettingsTab(vm: SoratoonViewModel) {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
                 when (currentPage) {
                     SettingsPage.GENERAL -> {
-                        item {
-                            SettingsToggleRow(
-                                title = "Cloudflare DNS (1.1.1.1)",
-                                subtitle = "Bypass ISP DNS blocks using Cloudflare DoH",
-                                checked = cloudflareDns,
-                                onCheckedChange = {
-                                    AsmrSound.playTap()
-                                    AppSettings.setCloudflareDns(context, it)
-                                }
-                            )
-                        }
                         item {
                             SettingsToggleRow(
                                 title = "Tap Sound",
@@ -1077,46 +1485,6 @@ fun SettingsTab(vm: SoratoonViewModel) {
                     }
 
                     SettingsPage.STORAGE -> {
-                        item {
-                            var showConfigUrlDialog by remember { mutableStateOf(false) }
-                            val currentUrl = remember(showConfigUrlDialog) {
-                                com.soratoon.app.data.RemoteConfigManager.getConfigUrl(context)
-                            }
-                            SettingsClickRow(
-                                title = "Update Config URL",
-                                subtitle = currentUrl.ifBlank { "Not linked (tap to link Manager JSON)" },
-                                onClick = {
-                                    AsmrSound.playTap()
-                                    showConfigUrlDialog = true
-                                }
-                            )
-                            if (showConfigUrlDialog) {
-                                var urlDraft by remember { mutableStateOf(currentUrl) }
-                                AlertDialog(
-                                    onDismissRequest = { showConfigUrlDialog = false },
-                                    title = { Text("Update Config URL") },
-                                    text = {
-                                        OutlinedTextField(
-                                            value = urlDraft,
-                                            onValueChange = { urlDraft = it },
-                                            label = { Text("Raw soratoon-config.json URL") },
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                    },
-                                    confirmButton = {
-                                        Button(onClick = {
-                                            com.soratoon.app.data.RemoteConfigManager.setConfigUrl(context, urlDraft)
-                                            vm.retryBootstrap()
-                                            showConfigUrlDialog = false
-                                        }) { Text("Save") }
-                                    },
-                                    dismissButton = {
-                                        TextButton(onClick = { showConfigUrlDialog = false }) { Text("Cancel") }
-                                    }
-                                )
-                            }
-                        }
                         item {
                             SettingsClickRow(
                                 title = "Clear Cache",
@@ -1224,6 +1592,73 @@ fun SettingsTab(vm: SoratoonViewModel) {
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showDohDialog) {
+        var tempSelected by remember(showDohDialog) { mutableStateOf(dohProvider) }
+        AlertDialog(
+            onDismissRequest = { showDohDialog = false },
+            title = { Text("DNS over HTTPS", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    AppSettings.DohProvider.entries.forEach { provider ->
+                        val isSelected = tempSelected == provider
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    AsmrSound.playTap()
+                                    tempSelected = provider
+                                }
+                                .padding(vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            } else {
+                                Spacer(Modifier.size(20.dp))
+                            }
+                            Spacer(Modifier.width(16.dp))
+                            Text(
+                                text = provider.label,
+                                color = if (isSelected) Color.White else Color(0xFFB3B3B3),
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                fontSize = 16.sp
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        AsmrSound.playTap()
+                        AppSettings.setDohProvider(context, tempSelected)
+                        showDohDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.White,
+                        contentColor = Color.Black
+                    ),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Text("Ok", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    AsmrSound.playTap()
+                    showDohDialog = false
+                }) {
+                    Text("Cancel", color = Color.White)
+                }
+            }
+        )
     }
 
     if (showQualityDialog) {
@@ -1517,7 +1952,12 @@ fun FullScreenDetailOverlay(
                             }
                         }
 
-                        if (resp is MovieLoadResponse) {
+                        if (resp is MovieLoadResponse || resp is LiveStreamLoadResponse) {
+                            val playData = when (resp) {
+                                is MovieLoadResponse -> resp.dataUrl
+                                is LiveStreamLoadResponse -> resp.dataUrl
+                                else -> resp.url
+                            }
                             item {
                                 Column(
                                     modifier = Modifier
@@ -1526,7 +1966,7 @@ fun FullScreenDetailOverlay(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Button(
-                                        onClick = { onWatch(resp.dataUrl, resp.name) },
+                                        onClick = { onWatch(playData, resp.name) },
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = Color.White,
                                             contentColor = Color.Black
@@ -1541,7 +1981,7 @@ fun FullScreenDetailOverlay(
                                         Text("Play", fontWeight = FontWeight.Bold, color = Color.Black)
                                     }
                                     Button(
-                                        onClick = { onDownload(resp.dataUrl, resp.name) },
+                                        onClick = { onDownload(playData, resp.name) },
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = NetflixButtonGray,
                                             contentColor = Color.White
