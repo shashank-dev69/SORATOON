@@ -1340,7 +1340,7 @@ fun SearchTab(vm: SoratoonViewModel) {
                 placeholder = {
                     Text(
                         when (contentMode) {
-                            ContentMode.ANIME -> "Search anime on Toonstream..."
+                            ContentMode.ANIME -> "Search anime..."
                             ContentMode.LIVE_CHANNELS -> "Search live channels..."
                             ContentMode.EVERYTHING -> "Search movies & series..."
                         }

@@ -391,9 +391,27 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
         searchJob = viewModelScope.launch {
             _searching.value = true
             val aggregated = mutableListOf<Pair<MainAPI, SearchResponse>>()
+            val seenUrls = hashSetOf<String>()
             for (provider in targets) {
                 runtime.searchProvider(provider, q)
-                    .onSuccess { list -> list.forEach { aggregated.add(provider to it) } }
+                    .onSuccess { list ->
+                        list.forEach { item ->
+                            if (seenUrls.add(item.url)) {
+                                aggregated.add(provider to item)
+                            }
+                        }
+                    }
+            }
+            val primaryProvider = targets.firstOrNull()
+            if (primaryProvider != null) {
+                _homeLists.value
+                    .flatMap { it.list }
+                    .filter { it.name.contains(q, ignoreCase = true) }
+                    .forEach { item ->
+                        if (seenUrls.add(item.url)) {
+                            aggregated.add(primaryProvider to item)
+                        }
+                    }
             }
             val sorted = aggregated.sortedWith(
                 compareBy<Pair<MainAPI, SearchResponse>>(

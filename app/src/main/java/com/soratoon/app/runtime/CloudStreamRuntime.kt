@@ -563,7 +563,12 @@ class CloudStreamRuntime(private val context: Context) {
     suspend fun searchProvider(provider: MainAPI, query: String): Result<List<SearchResponse>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                provider.search(query)?.toList() ?: emptyList()
+                val direct = runCatching { provider.search(query)?.toList() }.getOrNull().orEmpty()
+                if (direct.isNotEmpty()) {
+                    direct
+                } else {
+                    runCatching { provider.search(query, 1)?.items?.toList() }.getOrNull().orEmpty()
+                }
             }
         }
 
