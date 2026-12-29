@@ -373,22 +373,35 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private var searchJob: kotlinx.coroutines.Job? = null
+
     fun search(query: String) {
         val q = query.trim()
-        if (q.isBlank()) return
+        searchJob?.cancel()
+        if (q.isBlank()) {
+            _searchResults.value = emptyList()
+            _searching.value = false
+            return
+        }
         val targets = _selectedProvider.value?.let { listOf(it) } ?: providers.value
         if (targets.isEmpty()) {
             _statusMessage.value = "Provider is still loading"
             return
         }
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
             _searching.value = true
             val aggregated = mutableListOf<Pair<MainAPI, SearchResponse>>()
             for (provider in targets) {
                 runtime.searchProvider(provider, q)
                     .onSuccess { list -> list.forEach { aggregated.add(provider to it) } }
             }
-            _searchResults.value = aggregated
+            val sorted = aggregated.sortedWith(
+                compareBy<Pair<MainAPI, SearchResponse>>(
+                    { !it.second.name.startsWith(q, ignoreCase = true) },
+                    { !it.second.name.contains(q, ignoreCase = true) }
+                )
+            )
+            _searchResults.value = sorted
             _searching.value = false
         }
     }

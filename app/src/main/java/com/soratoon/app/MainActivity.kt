@@ -16,9 +16,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -639,6 +641,10 @@ fun HomeTab(vm: SoratoonViewModel) {
 
     val firstSection = homeLists.firstOrNull()
     val heroItem = firstSection?.list?.firstOrNull()
+    val modeContinueList = remember(continueList, contentMode) {
+        continueList.filter { it.mode == contentMode.name }
+    }
+    var removeContinueTarget by remember { mutableStateOf<com.soratoon.app.data.ContinueWatchingItem?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -648,10 +654,14 @@ fun HomeTab(vm: SoratoonViewModel) {
         heroItem?.let { featured ->
             val inMyList = myList.any { it.url == featured.url }
             item {
+                var heroLandscape by remember(featured.posterUrl) {
+                    mutableStateOf(featured.posterUrl?.let { landscapeImageCache[it] } ?: false)
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(450.dp)
+                        .then(if (heroLandscape) Modifier.aspectRatio(16f / 9f) else Modifier.height(380.dp))
+                        .background(Color(0xFF0A0A0D))
                         .asmrClickable(scaleDown = 0.99f) {
                             selected?.let { p -> vm.openDetail(p, featured) }
                         }
@@ -661,6 +671,14 @@ fun HomeTab(vm: SoratoonViewModel) {
                             model = featured.posterUrl,
                             contentDescription = featured.name,
                             contentScale = ContentScale.Crop,
+                            onSuccess = { state ->
+                                val sz = state.painter.intrinsicSize
+                                if (sz.width > 0f && sz.height > 0f) {
+                                    val land = sz.width > sz.height * 1.15f
+                                    landscapeImageCache[featured.posterUrl!!] = land
+                                    if (heroLandscape != land) heroLandscape = land
+                                }
+                            },
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -808,8 +826,8 @@ fun HomeTab(vm: SoratoonViewModel) {
             }
         }
 
-        // Continue Watching Row (Resume from where you left off!)
-        if (continueList.isNotEmpty()) {
+        // Continue Watching Row (Separated by ANIME / EVERYTHING + Long-press to remove)
+        if (modeContinueList.isNotEmpty()) {
             item {
                 Text(
                     text = "Continue Watching",
@@ -822,26 +840,45 @@ fun HomeTab(vm: SoratoonViewModel) {
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(continueList, key = { it.id }) { cw ->
+                    items(modeContinueList, key = { it.id }) { cw ->
+                        var cwLandscape by remember(cw.posterUrl) {
+                            mutableStateOf(cw.posterUrl?.let { landscapeImageCache[it] } ?: false)
+                        }
+                        @OptIn(ExperimentalFoundationApi::class)
                         Column(
                             modifier = Modifier
-                                .width(126.dp)
-                                .asmrClickable(scaleDown = 0.93f) {
-                                    vm.resumeContinueItem(cw)
-                                }
+                                .width(if (cwLandscape) 204.dp else 126.dp)
+                                .combinedClickable(
+                                    onClick = {
+                                        AsmrSound.playTap()
+                                        vm.resumeContinueItem(cw)
+                                    },
+                                    onLongClick = {
+                                        AsmrSound.playTap()
+                                        removeContinueTarget = cw
+                                    }
+                                )
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .aspectRatio(2f / 3f)
+                                    .aspectRatio(if (cwLandscape) 16f / 9f else 2f / 3f)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .background(Color(0xFF14141A))
                             ) {
                                 if (!cw.posterUrl.isNullOrBlank()) {
                                     AsyncImage(
                                         model = cw.posterUrl,
                                         contentDescription = cw.title,
                                         contentScale = ContentScale.Crop,
+                                        onSuccess = { state ->
+                                            val sz = state.painter.intrinsicSize
+                                            if (sz.width > 0f && sz.height > 0f) {
+                                                val land = sz.width > sz.height * 1.15f
+                                                landscapeImageCache[cw.posterUrl!!] = land
+                                                if (cwLandscape != land) cwLandscape = land
+                                            }
+                                        },
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -889,6 +926,29 @@ fun HomeTab(vm: SoratoonViewModel) {
                         }
                     }
                 }
+            }
+        }
+
+        removeContinueTarget?.let { target ->
+            item(key = "remove_cw_dialog") {
+                AlertDialog(
+                    onDismissRequest = { removeContinueTarget = null },
+                    title = { Text("Remove from Continue Watching?") },
+                    text = { Text(target.title, color = Color.LightGray) },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                AsmrSound.playTap()
+                                com.soratoon.app.data.WatchHistoryStore.removeContinueItem(target.id)
+                                removeContinueTarget = null
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = NetflixRed)
+                        ) { Text("Remove", color = Color.White) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { removeContinueTarget = null }) { Text("Cancel") }
+                    }
+                )
             }
         }
 
@@ -1250,6 +1310,15 @@ fun SearchTab(vm: SoratoonViewModel) {
     val m3uPlaylist by vm.m3uPlaylist.collectAsState()
 
     val keyboardController = LocalSoftwareKeyboardController.current
+    LaunchedEffect(query, contentMode) {
+        val q = query.trim()
+        if (q.length >= 3 && !(contentMode == ContentMode.LIVE_CHANNELS && m3uModeActive)) {
+            kotlinx.coroutines.delay(350)
+            vm.search(q)
+        } else if (q.isEmpty() && !(contentMode == ContentMode.LIVE_CHANNELS && m3uModeActive)) {
+            vm.search("")
+        }
+    }
     fun triggerSearch() {
         AsmrSound.playTap()
         keyboardController?.hide()
@@ -1327,7 +1396,7 @@ fun SearchTab(vm: SoratoonViewModel) {
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 items(results) { (provider, item) ->
-                    NetflixMediaCard(item = item) {
+                    NetflixMediaCard(item = item, fillWidth = true) {
                         vm.openDetail(provider, item)
                     }
                 }
@@ -1828,29 +1897,46 @@ private fun SettingsToggleRow(
     }
 }
 
+private val landscapeImageCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
 @Composable
 fun NetflixMediaCard(
     item: SearchResponse,
+    fillWidth: Boolean = false,
     onClick: () -> Unit
 ) {
+    var isLandscape by remember(item.posterUrl) {
+        mutableStateOf(item.posterUrl?.let { landscapeImageCache[it] } ?: false)
+    }
     Column(
         modifier = Modifier
-            .width(120.dp)
+            .then(
+                if (fillWidth) Modifier.fillMaxWidth()
+                else Modifier.width(if (isLandscape) 204.dp else 120.dp)
+            )
             .asmrClickable(scaleDown = 0.94f, onClick = onClick)
     ) {
         Card(
-            shape = RoundedCornerShape(4.dp),
-            border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.10f)),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF181818)),
+            shape = RoundedCornerShape(6.dp),
+            border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.12f)),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF121216)),
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(2f / 3f)
+                .aspectRatio(if (isLandscape) 16f / 9f else 2f / 3f)
         ) {
             if (!item.posterUrl.isNullOrBlank()) {
                 AsyncImage(
                     model = item.posterUrl,
                     contentDescription = item.name,
                     contentScale = ContentScale.Crop,
+                    onSuccess = { state ->
+                        val sz = state.painter.intrinsicSize
+                        if (sz.width > 0f && sz.height > 0f) {
+                            val land = sz.width > sz.height * 1.15f
+                            landscapeImageCache[item.posterUrl!!] = land
+                            if (isLandscape != land) isLandscape = land
+                        }
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -1925,17 +2011,30 @@ fun FullScreenDetailOverlay(
                     ) {
                         // Netflix-style full-bleed Hero Backdrop
                         item {
+                            var detailLandscape by remember(resp.posterUrl) {
+                                mutableStateOf(resp.posterUrl?.let { landscapeImageCache[it] } ?: false)
+                            }
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(310.dp)
+                                    .then(if (detailLandscape) Modifier.aspectRatio(16f / 9f) else Modifier.height(310.dp))
                             ) {
                                 if (!resp.posterUrl.isNullOrBlank()) {
                                     AsyncImage(
                                         model = resp.posterUrl,
                                         contentDescription = resp.name,
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
+                                        onSuccess = { state ->
+                                            val sz = state.painter.intrinsicSize
+                                            if (sz.width > 0f && sz.height > 0f) {
+                                                val land = sz.width > sz.height * 1.15f
+                                                landscapeImageCache[resp.posterUrl!!] = land
+                                                if (detailLandscape != land) detailLandscape = land
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color(0xFF0A0A0D))
                                     )
                                 } else {
                                     Box(
