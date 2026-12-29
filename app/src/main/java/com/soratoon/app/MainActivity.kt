@@ -1910,6 +1910,15 @@ fun FullScreenDetailOverlay(
                         is AnimeLoadResponse -> resp.episodes.values.flatten()
                         else -> emptyList()
                     }
+                    val seasons = remember(episodes) {
+                        episodes.map { it.season ?: 1 }.distinct().sorted()
+                    }
+                    var selectedSeason by remember(seasons) {
+                        mutableIntStateOf(seasons.firstOrNull() ?: 1)
+                    }
+                    val seasonEpisodes = remember(episodes, selectedSeason) {
+                        episodes.filter { (it.season ?: 1) == selectedSeason }
+                    }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 28.dp)
@@ -2067,14 +2076,37 @@ fun FullScreenDetailOverlay(
                         if (episodes.isNotEmpty()) {
                             item {
                                 Text(
-                                    "Episodes (${episodes.size})",
+                                    if (seasons.size > 1) {
+                                        "Season $selectedSeason (${seasonEpisodes.size} Episodes)"
+                                    } else {
+                                        "Episodes (${seasonEpisodes.size})"
+                                    },
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                                 )
                             }
-                            items(episodes) { ep ->
+                            if (seasons.size > 1) {
+                                item {
+                                    LazyRow(
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        items(seasons, key = { it }) { seasonNum ->
+                                            FilterChip(
+                                                selected = selectedSeason == seasonNum,
+                                                onClick = {
+                                                    AsmrSound.playTap()
+                                                    selectedSeason = seasonNum
+                                                },
+                                                label = { Text("Season $seasonNum") }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            items(seasonEpisodes, key = { "${it.season}_${it.episode}_${it.data}" }) { ep ->
                                 val epLabel = buildString {
                                     ep.season?.let { append("S${it} ") }
                                     ep.episode?.let { append("E${it} ") }

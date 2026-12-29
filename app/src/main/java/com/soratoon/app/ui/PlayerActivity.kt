@@ -1170,44 +1170,91 @@ private fun VlcStylePlayerScreen(
 
         PlayerSheet.AUDIO -> {
             val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+            val hasMultipleStreams = streams.size > 1 && mode != "LIVE_CHANNELS"
             AlertDialog(
                 onDismissRequest = { activeSheet = PlayerSheet.NONE },
-                title = { Text("Audio Track") },
+                title = { Text("Audio / Language") },
                 text = {
-                    if (audioGroups.isEmpty()) {
+                    if (audioGroups.isEmpty() && !hasMultipleStreams) {
                         Text("Only default audio track available for this stream.")
                     } else {
                         LazyColumn {
-                            audioGroups.forEachIndexed { gIdx, group ->
-                                items(group.length) { tIdx ->
-                                    val format = group.getTrackFormat(tIdx)
-                                    val selected = group.isTrackSelected(tIdx)
-                                    val label = buildString {
-                                        append(format.label ?: format.language ?: "Track ${gIdx + 1}.${tIdx + 1}")
-                                        if (format.channelCount > 0) append(" (${format.channelCount}ch)")
-                                    }
+                            if (hasMultipleStreams) {
+                                item {
+                                    Text(
+                                        "Available Languages / Sources",
+                                        color = Color.Gray,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(vertical = 6.dp)
+                                    )
+                                }
+                                itemsIndexed(streams) { idx, stream ->
+                                    val selected = idx == currentStreamIndex
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable {
-                                                player.trackSelectionParameters = player.trackSelectionParameters
-                                                    .buildUpon()
-                                                    .setOverrideForType(
-                                                        TrackSelectionOverride(group.mediaTrackGroup, tIdx)
-                                                    )
-                                                    .build()
+                                                val pos = player.currentPosition
+                                                currentStreamIndex = idx
+                                                loadStreamAt(idx, pos)
                                                 activeSheet = PlayerSheet.NONE
                                             }
                                             .padding(vertical = 10.dp, horizontal = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = label,
+                                            text = stream.label,
                                             modifier = Modifier.weight(1f),
                                             color = if (selected) Color(0xFF9D4EDD) else Color.White
                                         )
                                         if (selected) {
                                             Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF9D4EDD))
+                                        }
+                                    }
+                                }
+                            }
+                            if (audioGroups.isNotEmpty() && (!hasMultipleStreams || audioGroups.sumOf { it.length } > 1)) {
+                                item {
+                                    Text(
+                                        "Stream Audio Tracks",
+                                        color = Color.Gray,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+                                    )
+                                }
+                                audioGroups.forEachIndexed { gIdx, group ->
+                                    items(group.length) { tIdx ->
+                                        val format = group.getTrackFormat(tIdx)
+                                        val selected = group.isTrackSelected(tIdx)
+                                        val label = buildString {
+                                            append(format.label ?: format.language ?: "Track ${gIdx + 1}.${tIdx + 1}")
+                                            if (format.channelCount > 0) append(" (${format.channelCount}ch)")
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    player.trackSelectionParameters = player.trackSelectionParameters
+                                                        .buildUpon()
+                                                        .setOverrideForType(
+                                                            TrackSelectionOverride(group.mediaTrackGroup, tIdx)
+                                                        )
+                                                        .build()
+                                                    activeSheet = PlayerSheet.NONE
+                                                }
+                                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                modifier = Modifier.weight(1f),
+                                                color = if (selected) Color(0xFF9D4EDD) else Color.White
+                                            )
+                                            if (selected) {
+                                                Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF9D4EDD))
+                                            }
                                         }
                                     }
                                 }
