@@ -1009,7 +1009,7 @@ private fun VlcStylePlayerScreen(
                 title = { Text("Choose Download Quality") },
                 text = {
                     val downloadable = streams
-                        .filter { it.url.startsWith("http", ignoreCase = true) }
+                        .filter { it.url.startsWith("http", ignoreCase = true) && !it.isDash && !it.url.contains(".mpd", ignoreCase = true) }
                         .sortedByDescending { it.quality }
                     LazyColumn {
                         itemsIndexed(downloadable) { _, stream ->

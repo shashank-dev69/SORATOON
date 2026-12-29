@@ -40,6 +40,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -1245,6 +1249,15 @@ fun SearchTab(vm: SoratoonViewModel) {
     val m3uModeActive by vm.m3uModeActive.collectAsState()
     val m3uPlaylist by vm.m3uPlaylist.collectAsState()
 
+    val keyboardController = LocalSoftwareKeyboardController.current
+    fun triggerSearch() {
+        AsmrSound.playTap()
+        keyboardController?.hide()
+        if (!(contentMode == ContentMode.LIVE_CHANNELS && m3uModeActive)) {
+            vm.search(query)
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -1265,17 +1278,18 @@ fun SearchTab(vm: SoratoonViewModel) {
                     )
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = { triggerSearch() },
+                    onGo = { triggerSearch() },
+                    onDone = { triggerSearch() }
+                ),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1f)
             )
             Spacer(Modifier.width(8.dp))
             Button(
-                onClick = {
-                    AsmrSound.playTap()
-                    if (!(contentMode == ContentMode.LIVE_CHANNELS && m3uModeActive)) {
-                        vm.search(query)
-                    }
-                },
+                onClick = { triggerSearch() },
                 colors = ButtonDefaults.buttonColors(containerColor = NetflixRed),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.height(54.dp)

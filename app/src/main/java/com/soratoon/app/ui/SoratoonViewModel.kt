@@ -184,6 +184,10 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
             }
             ContentMode.EVERYTHING -> list.firstOrNull {
                 val fileName = it.sourcePlugin?.substringAfterLast('/') ?: ""
+                it.name.contains("moviebox", ignoreCase = true) ||
+                    fileName.contains("moviebox", ignoreCase = true)
+            } ?: list.firstOrNull {
+                val fileName = it.sourcePlugin?.substringAfterLast('/') ?: ""
                 it.name.contains("castle", ignoreCase = true) ||
                     fileName.contains("castle", ignoreCase = true)
             }
@@ -435,13 +439,20 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
     fun resumeContinueItem(item: com.soratoon.app.data.ContinueWatchingItem) {
         val targetMode = runCatching { ContentMode.valueOf(item.mode) }.getOrDefault(ContentMode.EVERYTHING)
         val provider = pickProviderForMode(targetMode, providers.value) ?: _selectedProvider.value ?: return
+        val castleFallback = if (targetMode == ContentMode.EVERYTHING) {
+            providers.value.firstOrNull {
+                it !== provider && (it.name.contains("castle", ignoreCase = true) ||
+                    (it.sourcePlugin?.contains("castle", ignoreCase = true) == true))
+            }
+        } else null
         extractStreams(
             provider = provider,
             data = item.data,
             title = item.title,
             posterUrl = item.posterUrl,
             pageUrl = item.pageUrl,
-            explicitMode = item.mode
+            explicitMode = item.mode,
+            fallbackProvider = castleFallback
         )
     }
 
@@ -455,11 +466,19 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
         title: String,
         posterUrl: String? = null,
         pageUrl: String = "",
-        explicitMode: String? = null
+        explicitMode: String? = null,
+        fallbackProvider: MainAPI? = null
     ) {
         viewModelScope.launch {
             _extractState.value = ExtractState(title = title, loading = true)
-            runtime.extractLinks(provider, data)
+            var result = runtime.extractLinks(provider, data)
+            if (fallbackProvider != null && (result.isFailure || result.getOrNull()?.links.isNullOrEmpty())) {
+                val fbResult = runtime.extractLinks(fallbackProvider, data)
+                if (fbResult.isSuccess && !fbResult.getOrNull()?.links.isNullOrEmpty()) {
+                    result = fbResult
+                }
+            }
+            result
                 .onSuccess { media ->
                     if (media.links.isEmpty()) {
                         _extractState.value = ExtractState(
@@ -540,6 +559,7 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
                         )
                     } else {
                         val baseOptions = media.links
+                            .filterNot { it.isDash || it.url.contains(".mpd", ignoreCase = true) }
                             .sortedByDescending { it.quality }
                             .map { link ->
                                 val tag = if (link.url.contains("m3u8", ignoreCase = true)) "HLS" else "MP4"
@@ -555,14 +575,18 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
                             baseOptions.map { opt ->
                                 async(Dispatchers.IO) {
                                     val sizeBytes = com.soratoon.app.data.SoratoonDownloadManager.probeFileSizeBytes(opt)
-                                    if (sizeBytes > 0L) {
-                                        val sizeStr = com.soratoon.app.data.SoratoonDownloadManager.formatBytes(sizeBytes)
-                                        opt.copy(label = "${opt.label} • $sizeStr")
-                                    } else {
-                                        opt
-                                    }
+                                    sizeBytes to opt
                                 }
                             }.awaitAll()
+                        }.mapNotNull { (sizeBytes, opt) ->
+                            if (sizeBytes in 1L until (1024L * 1024L)) {
+                                null // Filter out KB manifest/error files (< 1 MB)
+                            } else if (sizeBytes > 0L) {
+                                val sizeStr = com.soratoon.app.data.SoratoonDownloadManager.formatBytes(sizeBytes)
+                                opt.copy(label = "${opt.label} • $sizeStr")
+                            } else {
+                                opt
+                            }
                         }
                         _downloadPickerState.value = DownloadPickerState(
                             title = title,

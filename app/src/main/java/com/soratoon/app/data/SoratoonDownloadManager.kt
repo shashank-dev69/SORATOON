@@ -17,9 +17,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -32,6 +35,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
@@ -76,8 +80,8 @@ data class DownloadItem(
 
 object SoratoonDownloadManager {
 
-    private const val DIRECT_THREADS = 8
-    private const val HLS_THREADS = 16
+    private const val DIRECT_THREADS = 4
+    private const val HLS_THREADS = 12
     private const val MIN_PARALLEL_SIZE = 2L * 1024L * 1024L // 2 MB
 
     private val json = Json {
@@ -86,7 +90,7 @@ object SoratoonDownloadManager {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val activeJobs = mutableMapOf<String, Job>()
+    private val activeJobs = ConcurrentHashMap<String, Job>()
 
     private lateinit var appContext: Context
     private lateinit var metaFile: File
@@ -98,14 +102,14 @@ object SoratoonDownloadManager {
     private val okHttp: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
             maxRequests = 64
-            maxRequestsPerHost = 32
+            maxRequestsPerHost = 16
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
             .dns(CloudflareDns)
             .connectionPool(ConnectionPool(24, 2, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -143,7 +147,7 @@ object SoratoonDownloadManager {
     }
 
     private fun updateItem(id: String, transform: (DownloadItem) -> DownloadItem) {
-        _downloads.value = _downloads.value.map { if (it.id == id) transform(it) else it }
+        _downloads.update { list -> list.map { if (it.id == id) transform(it) else it } }
     }
 
     fun enqueueDownload(
@@ -313,13 +317,26 @@ object SoratoonDownloadManager {
                         downloadHlsDirectToStream(item.id, stream, os)
                     } ?: error("Unable to open Gallery stream")
                 } else {
-                    val pfd = resolver.openFileDescriptor(pendingUri, "rw")
-                        ?: error("Unable to open Gallery file descriptor")
-                    finalSize = pfd.use { fd ->
-                        FileOutputStream(fd.fileDescriptor).channel.use { channel ->
+                    // Download to local app file first so multi-threaded writes never deadlock MediaStore FUSE
+                    fallbackFile.parentFile?.mkdirs()
+                    finalSize = RandomAccessFile(fallbackFile, "rw").use { raf ->
+                        raf.channel.use { channel ->
                             downloadDirectToChannel(item.id, stream, channel)
                         }
                     }
+                    updateItem(item.id) { it.copy(speedBytesPerSec = -1L) } // "Saving..."
+                    resolver.openOutputStream(pendingUri)?.use { os ->
+                        FileInputStream(fallbackFile).use { fis ->
+                            val buf = ByteArray(256 * 1024)
+                            while (true) {
+                                val r = fis.read(buf)
+                                if (r == -1) break
+                                os.write(buf, 0, r)
+                            }
+                            os.flush()
+                        }
+                    } ?: error("Unable to open Gallery stream")
+                    runCatching { fallbackFile.delete() }
                 }
                 finalizePendingGalleryUri(pendingUri)
                 finalPath = pendingUri.toString()
@@ -405,12 +422,19 @@ object SoratoonDownloadManager {
             }
         }
 
-        return if (supportsRanges && totalSize >= MIN_PARALLEL_SIZE) {
-            downloadParallelRangesToChannel(id, stream, channel, totalSize)
-            totalSize
-        } else {
-            downloadSingleStreamToChannel(id, stream, channel, totalSize)
+        if (supportsRanges && totalSize >= MIN_PARALLEL_SIZE) {
+            val parallelOk = runCatching {
+                downloadParallelRangesToChannel(id, stream, channel, totalSize)
+                true
+            }.getOrElse { err ->
+                if (err is CancellationException) throw err
+                false
+            }
+            if (parallelOk) return totalSize
+            // Reset channel and fall back to single-stream download if CDN throttled parallel range requests
+            channel.truncate(0L)
         }
+        return downloadSingleStreamToChannel(id, stream, channel, totalSize)
     }
 
     private suspend fun downloadParallelRangesToChannel(
@@ -430,33 +454,44 @@ object SoratoonDownloadManager {
             async(Dispatchers.IO) {
                 var offset = start
                 var attempts = 0
-                while (offset <= end) {
+                while (offset <= end && isActive) {
                     try {
                         val req = buildRequest(stream.url, stream, "bytes=$offset-$end")
                         okHttp.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful && resp.code != 206) {
-                                error("HTTP ${resp.code} on part $partIndex")
+                            if (resp.code != 206) {
+                                error("HTTP ${resp.code} on range part $partIndex")
                             }
                             val body = resp.body ?: error("Empty body")
                             body.byteStream().use { input ->
                                 val buffer = ByteArray(128 * 1024)
-                                while (true) {
-                                    val read = input.read(buffer)
+                                while (offset <= end && isActive) {
+                                    val maxToRead = minOf(buffer.size.toLong(), end - offset + 1L).toInt()
+                                    val read = input.read(buffer, 0, maxToRead)
                                     if (read == -1) break
+                                    if (read == 0) continue
                                     val bb = ByteBuffer.wrap(buffer, 0, read)
                                     while (bb.hasRemaining()) {
-                                        offset += channel.write(bb, offset)
+                                        val written = channel.write(bb, offset)
+                                        if (written <= 0) error("Zero bytes written to disk")
+                                        offset += written
                                     }
                                     val totalNow = downloaded.addAndGet(read.toLong())
                                     maybeReportProgress(id, totalNow, totalSize, lastBytes, lastTime)
+                                    attempts = 0
                                 }
                             }
+                        }
+                        if (offset <= end) {
+                            attempts++
+                            if (attempts >= 4) error("Incomplete range part $partIndex")
+                            delay(800L * attempts)
                         }
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (t: Throwable) {
                         attempts++
-                        if (attempts >= 3) throw t
+                        if (attempts >= 4) throw t
+                        delay(800L * attempts)
                     }
                 }
             }
@@ -470,28 +505,52 @@ object SoratoonDownloadManager {
         channel: FileChannel,
         knownTotal: Long
     ): Long {
-        val req = buildRequest(stream.url, stream)
-        okHttp.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("HTTP ${resp.code}")
-            val body = resp.body ?: error("Empty body")
-            val total = body.contentLength().takeIf { it > 0 } ?: knownTotal
-            val lastBytes = AtomicLong(0L)
-            val lastTime = AtomicLong(System.currentTimeMillis())
-            var downloaded = 0L
+        var offset = 0L
+        var attempts = 0
+        var total = knownTotal
+        val lastBytes = AtomicLong(0L)
+        val lastTime = AtomicLong(System.currentTimeMillis())
 
-            body.byteStream().use { input ->
-                val buffer = ByteArray(128 * 1024)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read == -1) break
-                    val bb = ByteBuffer.wrap(buffer, 0, read)
-                    while (bb.hasRemaining()) {
-                        downloaded += channel.write(bb, downloaded)
+        while (true) {
+            try {
+                val range = if (offset > 0L) "bytes=$offset-" else null
+                val req = buildRequest(stream.url, stream, range)
+                okHttp.newCall(req).execute().use { resp ->
+                    if (offset > 0L && resp.code == 200) {
+                        offset = 0L
+                        channel.truncate(0L)
+                    } else if (!resp.isSuccessful && resp.code != 206) {
+                        error("HTTP ${resp.code}")
                     }
-                    maybeReportProgress(id, downloaded, total.coerceAtLeast(0L), lastBytes, lastTime)
+                    val body = resp.body ?: error("Empty body")
+                    if (offset == 0L) {
+                        total = body.contentLength().takeIf { it > 0 } ?: total
+                    }
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(128 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            if (read == 0) continue
+                            val bb = ByteBuffer.wrap(buffer, 0, read)
+                            while (bb.hasRemaining()) {
+                                val written = channel.write(bb, offset)
+                                if (written <= 0) error("Zero bytes written")
+                                offset += written
+                            }
+                            maybeReportProgress(id, offset, total.coerceAtLeast(0L), lastBytes, lastTime)
+                            attempts = 0
+                        }
+                    }
                 }
+                return offset
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                attempts++
+                if (attempts >= 4) throw t
+                Thread.sleep(1000L * attempts)
             }
-            return downloaded
         }
     }
 
@@ -513,7 +572,7 @@ object SoratoonDownloadManager {
         if (segments.isEmpty()) error("No HLS segments found")
 
         val semaphore = Semaphore(HLS_THREADS)
-        val windowSemaphore = Semaphore(HLS_THREADS * 2) // Keep RAM bounded while streaming 16x
+        val windowSemaphore = Semaphore(HLS_THREADS * 2)
         val completedCount = AtomicLong(0L)
         val totalBytes = AtomicLong(0L)
         val lastBytes = AtomicLong(0L)
@@ -525,22 +584,25 @@ object SoratoonDownloadManager {
         val writerJob = async(Dispatchers.IO) {
             val bos = BufferedOutputStream(outputStream, 256 * 1024)
             var nextIdx = 0
-            while (nextIdx < segments.size) {
+            while (nextIdx < segments.size && isActive) {
                 val bytes = readyBuffers.remove(nextIdx)
                 if (bytes != null) {
                     bos.write(bytes)
                     windowSemaphore.release()
                     nextIdx++
                 } else {
-                    kotlinx.coroutines.delay(10L)
+                    delay(10L)
                 }
             }
             bos.flush()
         }
 
-        val fetchJobs = segments.mapIndexed { idx, seg ->
-            async(Dispatchers.IO) {
-                windowSemaphore.acquire()
+        // Acquire window permits strictly in segment order BEFORE launching each fetch so writerJob never deadlocks
+        val fetchJobs = mutableListOf<kotlinx.coroutines.Deferred<Unit>>()
+        for (idx in segments.indices) {
+            windowSemaphore.acquire()
+            val seg = segments[idx]
+            fetchJobs += async(Dispatchers.IO) {
                 try {
                     semaphore.withPermit {
                         val rawBytes = fetchBytes(seg.url, stream)
