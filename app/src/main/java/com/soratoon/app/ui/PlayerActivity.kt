@@ -22,8 +22,14 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -542,10 +548,87 @@ private fun VlcStylePlayerScreen(
         }
     }
 
+    val playerFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(activeSheet, controlsVisible) {
+        if (!controlsVisible && activeSheet == PlayerSheet.NONE) {
+            runCatching { playerFocusRequester.requestFocus() }
+        }
+    }
+
+    BackHandler {
+        when {
+            activeSheet != PlayerSheet.NONE -> activeSheet = PlayerSheet.NONE
+            controlsVisible -> controlsVisible = false
+            else -> onBack()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .focusRequester(playerFocusRequester)
+            .focusable()
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val code = keyEvent.nativeKeyEvent.keyCode
+                when (code) {
+                    android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                        if (player.isPlaying) player.pause() else player.play()
+                        controlsVisible = true
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                        player.play()
+                        controlsVisible = true
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                        player.pause()
+                        controlsVisible = true
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                        triggerSmoothSeek(-10_000L)
+                        controlsVisible = true
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                        triggerSmoothSeek(10_000L)
+                        controlsVisible = true
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (activeSheet == PlayerSheet.NONE && !controlsVisible) {
+                            triggerSmoothSeek(-10_000L)
+                            controlsVisible = true
+                            true
+                        } else false
+                    }
+                    android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (activeSheet == PlayerSheet.NONE && !controlsVisible) {
+                            triggerSmoothSeek(10_000L)
+                            controlsVisible = true
+                            true
+                        } else false
+                    }
+                    android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                    android.view.KeyEvent.KEYCODE_ENTER -> {
+                        if (activeSheet == PlayerSheet.NONE && !controlsVisible) {
+                            controlsVisible = true
+                            true
+                        } else false
+                    }
+                    android.view.KeyEvent.KEYCODE_DPAD_UP,
+                    android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (activeSheet == PlayerSheet.NONE && !controlsVisible) {
+                            controlsVisible = true
+                            true
+                        } else false
+                    }
+                    else -> false
+                }
+            }
             .onSizeChanged { containerWidthPx = it.width.coerceAtLeast(1) }
             .pointerInput(Unit) {
                 detectTapGestures(

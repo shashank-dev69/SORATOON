@@ -87,6 +87,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -261,6 +268,11 @@ fun SoratoonRoot(vm: SoratoonViewModel) {
         }
     }
 
+    val isTv = remember {
+        val uiMode = context.getSystemService(android.content.Context.UI_MODE_SERVICE) as? android.app.UiModeManager
+        uiMode?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -397,70 +409,138 @@ fun SoratoonRoot(vm: SoratoonViewModel) {
             )
         },
         bottomBar = {
-            NavigationBar(
-                containerColor = Color(0xFF121212),
-                tonalElevation = 0.dp
-            ) {
-                val navColors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = Color.White,
-                    selectedTextColor = Color.White,
-                    indicatorColor = Color.Transparent,
-                    unselectedIconColor = Color(0xFF7A7A7A),
-                    unselectedTextColor = Color(0xFF7A7A7A)
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = {
-                        AsmrSound.playTap()
-                        switchTab(0)
-                    },
-                    icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
-                    label = { Text("Home") },
-                    colors = navColors
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = {
-                        AsmrSound.playTap()
-                        switchTab(1)
-                    },
-                    icon = { Icon(Icons.Default.Search, contentDescription = "Search") },
-                    label = { Text("Search") },
-                    colors = navColors
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = {
-                        AsmrSound.playTap()
-                        switchTab(2)
-                    },
-                    icon = { Icon(Icons.Default.Download, contentDescription = "Downloads") },
-                    label = { Text("Downloads") },
-                    colors = navColors
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = {
-                        AsmrSound.playTap()
-                        switchTab(3)
-                    },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
-                    label = { Text("Settings") },
-                    colors = navColors
-                )
+            if (!isTv) {
+                NavigationBar(
+                    containerColor = Color(0xFF121212),
+                    tonalElevation = 0.dp
+                ) {
+                    val navColors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = Color.White,
+                        selectedTextColor = Color.White,
+                        indicatorColor = Color.Transparent,
+                        unselectedIconColor = Color(0xFF7A7A7A),
+                        unselectedTextColor = Color(0xFF7A7A7A)
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = {
+                            AsmrSound.playTap()
+                            switchTab(0)
+                        },
+                        icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
+                        label = { Text("Home") },
+                        colors = navColors
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = {
+                            AsmrSound.playTap()
+                            switchTab(1)
+                        },
+                        icon = { Icon(Icons.Default.Search, contentDescription = "Search") },
+                        label = { Text("Search") },
+                        colors = navColors
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 2,
+                        onClick = {
+                            AsmrSound.playTap()
+                            switchTab(2)
+                        },
+                        icon = { Icon(Icons.Default.Download, contentDescription = "Downloads") },
+                        label = { Text("Downloads") },
+                        colors = navColors
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 3,
+                        onClick = {
+                            AsmrSound.playTap()
+                            switchTab(3)
+                        },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+                        label = { Text("Settings") },
+                        colors = navColors
+                    )
+                }
             }
         }
     ) { padding ->
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            when (selectedTab) {
-                0 -> HomeTab(vm)
-                1 -> SearchTab(vm)
-                2 -> DownloadsTab(vm)
-                3 -> SettingsTab(vm)
+            if (isTv) {
+                val railAccent = if (contentMode == ContentMode.ANIME) CrunchyrollOrange else NetflixRed
+                NavigationRail(
+                    containerColor = Color(0xFF0E0E13),
+                    modifier = Modifier.fillMaxHeight()
+                ) {
+                    val railColors = NavigationRailItemDefaults.colors(
+                        selectedIconColor = railAccent,
+                        selectedTextColor = Color.White,
+                        indicatorColor = railAccent.copy(alpha = 0.18f),
+                        unselectedIconColor = Color(0xFF9A9AA6),
+                        unselectedTextColor = Color(0xFF9A9AA6)
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    NavigationRailItem(
+                        selected = selectedTab == 0,
+                        onClick = {
+                            AsmrSound.playTap()
+                            switchTab(0)
+                        },
+                        icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
+                        label = { Text("Home", fontSize = 11.sp) },
+                        colors = railColors
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    NavigationRailItem(
+                        selected = selectedTab == 1,
+                        onClick = {
+                            AsmrSound.playTap()
+                            switchTab(1)
+                        },
+                        icon = { Icon(Icons.Default.Search, contentDescription = "Search") },
+                        label = { Text("Search", fontSize = 11.sp) },
+                        colors = railColors
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    NavigationRailItem(
+                        selected = selectedTab == 2,
+                        onClick = {
+                            AsmrSound.playTap()
+                            switchTab(2)
+                        },
+                        icon = { Icon(Icons.Default.Download, contentDescription = "Downloads") },
+                        label = { Text("Downloads", fontSize = 11.sp) },
+                        colors = railColors
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    NavigationRailItem(
+                        selected = selectedTab == 3,
+                        onClick = {
+                            AsmrSound.playTap()
+                            switchTab(3)
+                        },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+                        label = { Text("Settings", fontSize = 11.sp) },
+                        colors = railColors
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .then(if (isTv) Modifier.padding(horizontal = 12.dp) else Modifier)
+            ) {
+                when (selectedTab) {
+                    0 -> HomeTab(vm)
+                    1 -> SearchTab(vm)
+                    2 -> DownloadsTab(vm)
+                    3 -> SettingsTab(vm)
+                }
             }
         }
     }
@@ -844,10 +924,17 @@ fun HomeTab(vm: SoratoonViewModel) {
                         var cwLandscape by remember(cw.posterUrl) {
                             mutableStateOf(cw.posterUrl?.let { landscapeImageCache[it] } ?: false)
                         }
+                        var cwFocused by remember { mutableStateOf(false) }
                         @OptIn(ExperimentalFoundationApi::class)
                         Column(
                             modifier = Modifier
                                 .width(if (cwLandscape) 204.dp else 126.dp)
+                                .onFocusChanged { cwFocused = it.isFocused }
+                                .graphicsLayer {
+                                    val s = if (cwFocused) 1.04f else 1f
+                                    scaleX = s
+                                    scaleY = s
+                                }
                                 .combinedClickable(
                                     onClick = {
                                         AsmrSound.playTap()
@@ -864,6 +951,10 @@ fun HomeTab(vm: SoratoonViewModel) {
                                     .fillMaxWidth()
                                     .aspectRatio(if (cwLandscape) 16f / 9f else 2f / 3f)
                                     .clip(RoundedCornerShape(10.dp))
+                                    .then(
+                                        if (cwFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(10.dp))
+                                        else Modifier
+                                    )
                                     .background(Color(0xFF14141A))
                             ) {
                                 if (!cw.posterUrl.isNullOrBlank()) {

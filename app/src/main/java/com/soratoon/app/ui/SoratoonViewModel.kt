@@ -184,6 +184,10 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
             }
             ContentMode.EVERYTHING -> list.firstOrNull {
                 val fileName = it.sourcePlugin?.substringAfterLast('/') ?: ""
+                it.javaClass.name.contains("MovieBoxProviderIN", ignoreCase = true) ||
+                    fileName.contains("movieboxproviderin", ignoreCase = true)
+            } ?: list.firstOrNull {
+                val fileName = it.sourcePlugin?.substringAfterLast('/') ?: ""
                 it.name.contains("moviebox", ignoreCase = true) ||
                     fileName.contains("moviebox", ignoreCase = true)
             } ?: list.firstOrNull {
@@ -470,12 +474,14 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
     fun resumeContinueItem(item: com.soratoon.app.data.ContinueWatchingItem) {
         val targetMode = runCatching { ContentMode.valueOf(item.mode) }.getOrDefault(ContentMode.EVERYTHING)
         val provider = pickProviderForMode(targetMode, providers.value) ?: _selectedProvider.value ?: return
-        val castleFallback = if (targetMode == ContentMode.EVERYTHING) {
-            providers.value.firstOrNull {
-                it !== provider && (it.name.contains("castle", ignoreCase = true) ||
-                    (it.sourcePlugin?.contains("castle", ignoreCase = true) == true))
-            }
-        } else null
+        val fallbacks = if (targetMode == ContentMode.EVERYTHING) {
+            listOfNotNull(
+                providers.value.firstOrNull {
+                    it !== provider && (it.name.contains("castle", ignoreCase = true) ||
+                        (it.sourcePlugin?.contains("castle", ignoreCase = true) == true))
+                }
+            )
+        } else emptyList()
         extractStreams(
             provider = provider,
             data = item.data,
@@ -483,7 +489,7 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
             posterUrl = item.posterUrl,
             pageUrl = item.pageUrl,
             explicitMode = item.mode,
-            fallbackProvider = castleFallback
+            fallbackProviders = fallbacks
         )
     }
 
@@ -498,15 +504,22 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
         posterUrl: String? = null,
         pageUrl: String = "",
         explicitMode: String? = null,
-        fallbackProvider: MainAPI? = null
+        fallbackProvider: MainAPI? = null,
+        fallbackProviders: List<MainAPI> = emptyList()
     ) {
         viewModelScope.launch {
             _extractState.value = ExtractState(title = title, loading = true)
             var result = runtime.extractLinks(provider, data)
-            if (fallbackProvider != null && (result.isFailure || result.getOrNull()?.links.isNullOrEmpty())) {
-                val fbResult = runtime.extractLinks(fallbackProvider, data)
+            val allFallbacks = buildList {
+                if (fallbackProvider != null) add(fallbackProvider)
+                addAll(fallbackProviders)
+            }.distinctBy { System.identityHashCode(it) }
+            for (fb in allFallbacks) {
+                if (result.isSuccess && !result.getOrNull()?.links.isNullOrEmpty()) break
+                val fbResult = runtime.extractLinks(fb, data)
                 if (fbResult.isSuccess && !fbResult.getOrNull()?.links.isNullOrEmpty()) {
                     result = fbResult
+                    break
                 }
             }
             result
