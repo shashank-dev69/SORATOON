@@ -373,34 +373,13 @@ fun SoratoonRoot(vm: SoratoonViewModel) {
                                     modeMenuExpanded = false
                                 }
                             )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        "LIVE CHANNELS",
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (contentMode == ContentMode.LIVE_CHANNELS) NetflixRed else Color.White
-                                    )
-                                },
-                                trailingIcon = if (contentMode == ContentMode.LIVE_CHANNELS) {
-                                    { Icon(Icons.Default.Check, contentDescription = null, tint = NetflixRed) }
-                                } else null,
-                                onClick = {
-                                    AsmrSound.playTap()
-                                    vm.setContentMode(ContentMode.LIVE_CHANNELS)
-                                    modeMenuExpanded = false
-                                }
-                            )
                         }
                     }
 
                     if (selectedTab == 0) {
                         IconButton(onClick = {
                             AsmrSound.playTap()
-                            if (contentMode == ContentMode.LIVE_CHANNELS && vm.m3uModeActive.value) {
-                                vm.toggleM3uMode(true)
-                            } else {
-                                vm.loadHome()
-                            }
+                            vm.loadHome()
                         }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color.White)
                         }
@@ -634,30 +613,6 @@ fun HomeTab(vm: SoratoonViewModel) {
     val contentMode by vm.contentMode.collectAsState()
     val continueList by vm.continueWatching.collectAsState()
     val myList by vm.myList.collectAsState()
-    val m3uModeActive by vm.m3uModeActive.collectAsState()
-    val m3uPlaylist by vm.m3uPlaylist.collectAsState()
-    val m3uLoading by vm.m3uLoading.collectAsState()
-    val m3uError by vm.m3uError.collectAsState()
-    val m3uCurrentUrl by vm.m3uCurrentUrl.collectAsState()
-    val selectedLiveCategory by vm.selectedLiveCategory.collectAsState()
-
-    if (contentMode == ContentMode.LIVE_CHANNELS) {
-        LiveChannelsHomeScreen(
-            vm = vm,
-            selected = selected,
-            homeLists = homeLists,
-            homeLoading = loading,
-            bootstrapping = bootstrapping,
-            bootstrapError = bootstrapError,
-            m3uModeActive = m3uModeActive,
-            m3uPlaylist = m3uPlaylist,
-            m3uLoading = m3uLoading,
-            m3uError = m3uError,
-            m3uCurrentUrl = m3uCurrentUrl,
-            selectedCategory = selectedLiveCategory
-        )
-        return
-    }
 
     if (selected == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -719,8 +674,26 @@ fun HomeTab(vm: SoratoonViewModel) {
         return
     }
 
+    val popularSection = remember(homeLists) {
+        homeLists.firstOrNull {
+            it.name.contains("Trending", ignoreCase = true) ||
+                it.name.contains("Popular", ignoreCase = true)
+        } ?: homeLists.firstOrNull {
+            it.name.contains("Web Series", ignoreCase = true)
+        } ?: homeLists.firstOrNull()
+    }
     val firstSection = homeLists.firstOrNull()
-    val heroItem = firstSection?.list?.firstOrNull()
+    val heroItem = remember(popularSection, firstSection) {
+        val candidates = (popularSection?.list.orEmpty() + firstSection?.list.orEmpty())
+        candidates.firstOrNull {
+            !it.posterUrl.isNullOrBlank() && it.url.isNotBlank() && it.name.isNotBlank() &&
+                (it.type == com.lagradost.cloudstream3.TvType.TvSeries ||
+                    it.type == com.lagradost.cloudstream3.TvType.Anime ||
+                    it.type == com.lagradost.cloudstream3.TvType.Movie ||
+                    it.type == com.lagradost.cloudstream3.TvType.AsianDrama)
+        } ?: candidates.firstOrNull { !it.posterUrl.isNullOrBlank() && it.url.isNotBlank() }
+            ?: firstSection?.list?.firstOrNull()
+    }
     val modeContinueList = remember(continueList, contentMode) {
         continueList.filter { it.mode == contentMode.name }
     }
@@ -821,7 +794,7 @@ fun HomeTab(vm: SoratoonViewModel) {
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = firstSection.name,
+                            text = popularSection?.name ?: firstSection?.name.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
                             color = if (isAnimeMode) CrunchyrollOrange else Color.LightGray
                         )
@@ -1397,25 +1370,21 @@ fun SearchTab(vm: SoratoonViewModel) {
     val results by vm.searchResults.collectAsState()
     val searching by vm.searching.collectAsState()
     val contentMode by vm.contentMode.collectAsState()
-    val m3uModeActive by vm.m3uModeActive.collectAsState()
-    val m3uPlaylist by vm.m3uPlaylist.collectAsState()
 
     val keyboardController = LocalSoftwareKeyboardController.current
     LaunchedEffect(query, contentMode) {
         val q = query.trim()
-        if (q.length >= 3 && !(contentMode == ContentMode.LIVE_CHANNELS && m3uModeActive)) {
+        if (q.length >= 3) {
             kotlinx.coroutines.delay(350)
             vm.search(q)
-        } else if (q.isEmpty() && !(contentMode == ContentMode.LIVE_CHANNELS && m3uModeActive)) {
+        } else if (q.isEmpty()) {
             vm.search("")
         }
     }
     fun triggerSearch() {
         AsmrSound.playTap()
         keyboardController?.hide()
-        if (!(contentMode == ContentMode.LIVE_CHANNELS && m3uModeActive)) {
-            vm.search(query)
-        }
+        vm.search(query)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1430,11 +1399,7 @@ fun SearchTab(vm: SoratoonViewModel) {
                 onValueChange = { query = it },
                 placeholder = {
                     Text(
-                        when (contentMode) {
-                            ContentMode.ANIME -> "Search anime..."
-                            ContentMode.LIVE_CHANNELS -> "Search live channels..."
-                            ContentMode.EVERYTHING -> "Search movies & series..."
-                        }
+                        if (contentMode == ContentMode.ANIME) "Search anime..." else "Search movies & series..."
                     )
                 },
                 singleLine = true,
@@ -1458,24 +1423,7 @@ fun SearchTab(vm: SoratoonViewModel) {
             }
         }
 
-        if (contentMode == ContentMode.LIVE_CHANNELS && m3uModeActive && m3uPlaylist != null) {
-            val filtered = m3uPlaylist?.allChannels.orEmpty().filter {
-                query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) ||
-                    it.group.contains(query.trim(), ignoreCase = true)
-            }
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 112.dp),
-                contentPadding = PaddingValues(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(filtered) { ch ->
-                    LiveChannelCard(name = ch.name, logoUrl = ch.logoUrl) {
-                        vm.playM3uChannel(ch)
-                    }
-                }
-            }
-        } else if (searching) {
+        if (searching) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = NetflixRed)
             }

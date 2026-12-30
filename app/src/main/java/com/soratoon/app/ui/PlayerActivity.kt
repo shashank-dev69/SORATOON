@@ -302,6 +302,7 @@ private fun VlcStylePlayerScreen(
 
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(true) }
+    var isSpeedBoostActive by remember { mutableStateOf(false) }
     var playbackError by remember { mutableStateOf<String?>(null) }
     var triedIndices by remember { mutableStateOf(setOf<Int>()) }
     var currentPos by remember { mutableLongStateOf(0L) }
@@ -630,10 +631,10 @@ private fun VlcStylePlayerScreen(
                 }
             }
             .onSizeChanged { containerWidthPx = it.width.coerceAtLeast(1) }
-            .pointerInput(Unit) {
+            .pointerInput(mode) {
                 detectTapGestures(
                     onTap = {
-                                        controlsVisible = !controlsVisible
+                        controlsVisible = !controlsVisible
                     },
                     onDoubleTap = { offset ->
                         if (offset.x < containerWidthPx * 0.45f) {
@@ -641,7 +642,24 @@ private fun VlcStylePlayerScreen(
                         } else if (offset.x > containerWidthPx * 0.55f) {
                             triggerSmoothSeek(10_000L)
                         } else {
-                                                if (player.isPlaying) player.pause() else player.play()
+                            if (player.isPlaying) player.pause() else player.play()
+                        }
+                    },
+                    onLongPress = {
+                        if (activeSheet == PlayerSheet.NONE && !mode.equals("LIVE_CHANNELS", ignoreCase = true)) {
+                            isSpeedBoostActive = true
+                            player.setPlaybackSpeed(2.0f)
+                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        }
+                    },
+                    onPress = {
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            if (isSpeedBoostActive) {
+                                isSpeedBoostActive = false
+                                player.setPlaybackSpeed(1.0f)
+                            }
                         }
                     }
                 )
@@ -664,6 +682,28 @@ private fun VlcStylePlayerScreen(
                 view.resizeMode = resizeMode
             }
         )
+
+        AnimatedVisibility(
+            visible = isSpeedBoostActive,
+            enter = fadeIn() + scaleIn(initialScale = 0.85f),
+            exit = fadeOut() + scaleOut(targetScale = 0.85f),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 28.dp)
+        ) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(24.dp)
+            ) {
+                Text(
+                    text = "2x Speed ▸▸",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+        }
 
         if (isBuffering && playbackError == null) {
             CircularProgressIndicator(

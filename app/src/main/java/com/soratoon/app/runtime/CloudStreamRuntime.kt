@@ -53,14 +53,16 @@ class CloudStreamRuntime(private val context: Context) {
             "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json"
         private const val CNC_PLUGINS_URL =
             "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/builds/plugins.json"
-        private const val MOVIEBOX_IN_FALLBACK_URL =
-            "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/builds/MovieBoxProviderIN.cs3"
-        const val MOVIEBOX_IN_NAME = "MovieBoxProviderIN"
-        const val TARGET_PLUGIN_NAME = MOVIEBOX_IN_NAME
-
-        private const val CASTLE_BACKEND_URL =
+        private const val CASTLE_FALLBACK_URL =
             "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/builds/CastleTvProvider.cs3"
-        const val CASTLE_BACKEND_NAME = "CastleTvProvider"
+        const val CASTLE_NAME = "CastleTvProvider"
+        const val CASTLE_BACKEND_NAME = CASTLE_NAME
+        const val TARGET_PLUGIN_NAME = CASTLE_NAME
+
+        private const val MOVIEBOX_BACKEND_URL =
+            "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/builds/MovieBoxProvider.cs3"
+        const val MOVIEBOX_BACKEND_NAME = "MovieBoxProvider"
+        const val MOVIEBOX_NAME = MOVIEBOX_BACKEND_NAME
 
         private const val PHISHER_REPO_URL =
             "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/builds/repo.json"
@@ -79,8 +81,8 @@ class CloudStreamRuntime(private val context: Context) {
         const val SONY_PLUGIN_NAME = "PlayFyProvider"
 
         val ALLOWED_PLUGINS = setOf(
-            MOVIEBOX_IN_NAME.lowercase(),
-            CASTLE_BACKEND_NAME.lowercase(),
+            CASTLE_NAME.lowercase(),
+            MOVIEBOX_BACKEND_NAME.lowercase(),
             TOONSTREAM_PLUGIN_NAME.lowercase(),
             LIVE_PLUGIN_NAME.lowercase()
         )
@@ -247,9 +249,9 @@ class CloudStreamRuntime(private val context: Context) {
     suspend fun ensureDefaultPlugins(): Result<List<InstalledPlugin>> = withContext(Dispatchers.IO) {
         runCatching {
             val remoteCfg = com.soratoon.app.data.RemoteConfigManager.fetchRemoteConfig(context)
-            // Clean up legacy/old MovieBox plugins so only MovieBoxProviderIN is active
+            // Clean up other MovieBox variants so only CNC MovieBoxProvider (v58) is active
             val staleLegacy = _installedPlugins.value.filter {
-                it.internalName.equals("MovieBoxProvider", ignoreCase = true) ||
+                it.internalName.equals("MovieBoxProviderIN", ignoreCase = true) ||
                     it.internalName.equals("MovieBoxPhisher", ignoreCase = true) ||
                     it.internalName.equals("MovieBoxCNC", ignoreCase = true)
             }
@@ -257,38 +259,39 @@ class CloudStreamRuntime(private val context: Context) {
                 runCatching { uninstallPlugin(old) }
             }
 
-            // 1. Always download & load CNC MovieBoxProviderIN FIRST
-            val movieBoxInInstalled = runCatching {
+            // 1. Always download & load CastleTvProvider (v48) FIRST as main provider
+            val castleInstalled = runCatching {
                 val cfgUrl = remoteCfg.everythingPluginUrl
                 val useUrl = if (
                     cfgUrl.isBlank() ||
-                    !cfgUrl.contains("MovieBoxProviderIN", ignoreCase = true)
+                    cfgUrl.contains("moviebox", ignoreCase = true) ||
+                    cfgUrl.contains("phisher", ignoreCase = true)
                 ) {
-                    MOVIEBOX_IN_FALLBACK_URL
+                    CASTLE_FALLBACK_URL
                 } else {
                     cfgUrl
                 }
-                val useVer = if (useUrl == MOVIEBOX_IN_FALLBACK_URL) 60 else remoteCfg.everythingPluginVersion
+                val useVer = if (useUrl == CASTLE_FALLBACK_URL) 48 else remoteCfg.everythingPluginVersion
                 ensureDirectPlugin(
-                    targetName = MOVIEBOX_IN_NAME,
+                    targetName = CASTLE_NAME,
                     cs3Url = useUrl,
                     repoUrl = CNC_REPO_URL,
                     defaultVersion = useVer
                 )
             }.onFailure { t ->
-                Log.e(TAG, "Failed ensuring MovieBoxProviderIN", t)
-                _loadErrors.value = _loadErrors.value + (MOVIEBOX_IN_NAME to (t.message ?: t::class.java.simpleName))
+                Log.e(TAG, "Failed ensuring CastleTvProvider", t)
+                _loadErrors.value = _loadErrors.value + (CASTLE_NAME to (t.message ?: t::class.java.simpleName))
             }.getOrNull()
 
-            // 2. Load remaining plugins (CastleTV backend, Toonstream, Live)
+            // 2. Load remaining plugins (MovieBox backend, Toonstream, Live)
             coroutineScope {
-                val castleBackendDeferred = this.async {
+                val movieBoxBackendDeferred = this.async {
                     runCatching {
                         ensureDirectPlugin(
-                            targetName = CASTLE_BACKEND_NAME,
-                            cs3Url = CASTLE_BACKEND_URL,
+                            targetName = MOVIEBOX_BACKEND_NAME,
+                            cs3Url = MOVIEBOX_BACKEND_URL,
                             repoUrl = CNC_REPO_URL,
-                            defaultVersion = 48
+                            defaultVersion = 58
                         )
                     }.getOrNull()
                 }
@@ -300,24 +303,10 @@ class CloudStreamRuntime(private val context: Context) {
                         defaultVersion = remoteCfg.animePluginVersion
                     )
                 }
-                val liveDeferred = this.async {
-                    runCatching {
-                        val url = remoteCfg.livePluginUrl.ifBlank { JIOTV_FALLBACK_URL }
-                        if (!url.endsWith(".m3u", ignoreCase = true) && !url.endsWith(".m3u8", ignoreCase = true)) {
-                            ensureDirectPlugin(
-                                targetName = LIVE_PLUGIN_NAME,
-                                cs3Url = url,
-                                repoUrl = remoteCfg.liveRepoUrl.ifBlank { CNC_REPO_URL },
-                                defaultVersion = remoteCfg.livePluginVersion
-                            )
-                        } else null
-                    }.getOrNull()
-                }
                 listOfNotNull(
-                    movieBoxInInstalled,
-                    castleBackendDeferred.await(),
-                    toonDeferred.await(),
-                    liveDeferred.await()
+                    castleInstalled,
+                    movieBoxBackendDeferred.await(),
+                    toonDeferred.await()
                 )
             }
         }

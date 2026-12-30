@@ -206,16 +206,57 @@ object SoratoonDownloadManager {
         activeIds.forEach { cancelDownload(it) }
     }
 
+    private fun isMpdUrl(url: String): Boolean {
+        return url.substringBefore('?').endsWith(".mpd", ignoreCase = true)
+    }
+
+    private fun resolveMpdBaseUrl(stream: StreamOption): String? {
+        if (!isMpdUrl(stream.url)) return null
+        return runCatching {
+            val req = buildRequest(stream.url, stream)
+            val xml = okHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()
+            } ?: return null
+            if (xml.contains("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed", ignoreCase = true)) {
+                return null // Widevine DRM protected
+            }
+            val baseMatches = Regex("""<BaseURL[^>]*>([^<]+)</BaseURL>""", RegexOption.IGNORE_CASE)
+                .findAll(xml)
+                .map { it.groupValues[1].trim() }
+                .filter { it.isNotBlank() && !it.endsWith(".mpd", ignoreCase = true) }
+                .toList()
+            val candidate = baseMatches.firstOrNull { it.contains(".mp4", ignoreCase = true) || it.startsWith("http") }
+                ?: baseMatches.firstOrNull()
+                ?: return null
+            java.net.URI(stream.url).resolve(candidate).toString()
+        }.getOrNull()
+    }
+
     fun probeFileSizeBytes(stream: StreamOption): Long {
         if (isHlsUrl(stream.url)) return -1L
-        return runCatching {
-            val client = okHttp.newBuilder()
-                .connectTimeout(3, TimeUnit.SECONDS)
-                .readTimeout(3, TimeUnit.SECONDS)
-                .build()
-            val req = buildRequest(stream.url, stream).newBuilder().head().build()
+        val targetUrl = if (isMpdUrl(stream.url)) resolveMpdBaseUrl(stream) ?: return -1L else stream.url
+        val client = okHttp.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+        // 1. Try fast HEAD first
+        val headSize = runCatching {
+            val req = buildRequest(targetUrl, stream).newBuilder().head().build()
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) resp.header("Content-Length")?.toLongOrNull() ?: -1L else -1L
+            }
+        }.getOrDefault(-1L)
+        if (headSize > 0L) return headSize
+
+        // 2. Fallback: GET Range bytes=0-0 (MovieBox/aoneroom CDNs often block HEAD or omit Content-Length)
+        return runCatching {
+            val req = buildRequest(targetUrl, stream, "bytes=0-0")
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use -1L
+                val cr = resp.header("Content-Range") // e.g. "bytes 0-0/123456789"
+                val fromRange = cr?.substringAfter('/', "")?.trim()?.toLongOrNull()
+                fromRange ?: resp.header("Content-Length")?.toLongOrNull() ?: -1L
             }
         }.getOrDefault(-1L)
     }
@@ -243,12 +284,22 @@ object SoratoonDownloadManager {
     private fun buildRequest(url: String, stream: StreamOption, rangeHeader: String? = null): Request {
         val builder = Request.Builder().url(url)
         builder.header("User-Agent", USER_AGENT)
+        var hasOrigin = false
         if (!stream.referer.isNullOrBlank()) {
             builder.header("Referer", stream.referer)
         }
         stream.headers.forEach { (k, v) ->
-            if (!k.equals("Range", ignoreCase = true)) {
+            if (!k.equals("Range", ignoreCase = true) && v.isNotBlank()) {
+                if (k.equals("Origin", ignoreCase = true)) hasOrigin = true
                 builder.header(k, v)
+            }
+        }
+        if (!hasOrigin && !stream.referer.isNullOrBlank()) {
+            runCatching {
+                val u = java.net.URI(stream.referer)
+                if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) {
+                    builder.header("Origin", "${u.scheme}://${u.host}")
+                }
             }
         }
         if (rangeHeader != null) {
@@ -292,11 +343,18 @@ object SoratoonDownloadManager {
 
     private suspend fun runDownload(
         item: DownloadItem,
-        stream: StreamOption,
+        rawStream: StreamOption,
         fileName: String,
         fallbackFile: File
     ) {
         updateItem(item.id) { it.copy(status = DownloadStatus.DOWNLOADING, error = null) }
+        val stream = if (isMpdUrl(rawStream.url)) {
+            val resolved = resolveMpdBaseUrl(rawStream)
+                ?: throw IllegalStateException("Protected/segmented DASH stream cannot be downloaded")
+            rawStream.copy(url = resolved, isDash = false)
+        } else {
+            rawStream
+        }
         val isHls = isHlsUrl(stream.url)
         val mimeType = if (isHls) "video/mp2ts" else "video/mp4"
 
