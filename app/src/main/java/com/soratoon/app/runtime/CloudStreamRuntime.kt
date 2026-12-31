@@ -26,6 +26,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -53,16 +54,18 @@ class CloudStreamRuntime(private val context: Context) {
             "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json"
         private const val CNC_PLUGINS_URL =
             "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/builds/plugins.json"
-        private const val CASTLE_FALLBACK_URL =
-            "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/builds/CastleTvProvider.cs3"
+        const val PHISHER_MOVIEBOX_NAME = "MovieBoxProvider"
+        const val PHISHER_MOVIEBOX_VERSION = 56
+        private const val PHISHER_MOVIEBOX_FALLBACK_URL =
+            "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/builds/MovieBoxProvider.cs3"
+        const val MOVIEBOX_API_HOST = "https://api5.aoneroom.com"
+
+        const val CINETV_NAME = "CineTvProvider"
         const val CASTLE_NAME = "CastleTvProvider"
         const val CASTLE_BACKEND_NAME = CASTLE_NAME
-        const val TARGET_PLUGIN_NAME = CASTLE_NAME
-
-        private const val MOVIEBOX_BACKEND_URL =
-            "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/builds/MovieBoxProvider.cs3"
-        const val MOVIEBOX_BACKEND_NAME = "MovieBoxProvider"
-        const val MOVIEBOX_NAME = MOVIEBOX_BACKEND_NAME
+        const val MOVIEBOX_BACKEND_NAME = PHISHER_MOVIEBOX_NAME
+        const val MOVIEBOX_NAME = PHISHER_MOVIEBOX_NAME
+        const val TARGET_PLUGIN_NAME = PHISHER_MOVIEBOX_NAME
 
         private const val PHISHER_REPO_URL =
             "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/builds/repo.json"
@@ -81,11 +84,35 @@ class CloudStreamRuntime(private val context: Context) {
         const val SONY_PLUGIN_NAME = "PlayFyProvider"
 
         val ALLOWED_PLUGINS = setOf(
-            CASTLE_NAME.lowercase(),
-            MOVIEBOX_BACKEND_NAME.lowercase(),
+            PHISHER_MOVIEBOX_NAME.lowercase(),
             TOONSTREAM_PLUGIN_NAME.lowercase(),
             LIVE_PLUGIN_NAME.lowercase()
         )
+    }
+
+    private fun configureMovieBoxHost() {
+        val contexts = listOfNotNull(context, runCatching { context.applicationContext }.getOrNull()).distinct()
+        val prefNames = listOf(
+            "MovieBoxProvider",
+            "rebuild_preference",
+            "Cloudstream3",
+            "${context.packageName}_preferences"
+        )
+        for (ctx in contexts) {
+            for (name in prefNames) {
+                runCatching {
+                    ctx.getSharedPreferences(name, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString("moviebox_host", MOVIEBOX_API_HOST)
+                        .commit()
+                }
+            }
+        }
+    }
+
+    private fun isValidHttpLink(link: ExtractorLink): Boolean {
+        val u = link.url.trim().lowercase()
+        return u.isNotBlank() && (u.startsWith("http://") || u.startsWith("https://"))
     }
 
     private val json = Json {
@@ -249,66 +276,42 @@ class CloudStreamRuntime(private val context: Context) {
     suspend fun ensureDefaultPlugins(): Result<List<InstalledPlugin>> = withContext(Dispatchers.IO) {
         runCatching {
             val remoteCfg = com.soratoon.app.data.RemoteConfigManager.fetchRemoteConfig(context)
-            // Clean up other MovieBox variants so only CNC MovieBoxProvider (v58) is active
-            val staleLegacy = _installedPlugins.value.filter {
-                it.internalName.equals("MovieBoxProviderIN", ignoreCase = true) ||
-                    it.internalName.equals("MovieBoxPhisher", ignoreCase = true) ||
-                    it.internalName.equals("MovieBoxCNC", ignoreCase = true)
+            // 1. Uninstall ALL old backends (Eclipsia, CastleTV, CineTV)
+            val oldBackends = _installedPlugins.value.filter {
+                val n = it.internalName.lowercase()
+                n.contains("eclipsia") || n.contains("castle") || n.contains("cinetv")
             }
-            for (old in staleLegacy) {
+            for (old in oldBackends) {
                 runCatching { uninstallPlugin(old) }
             }
 
-            // 1. Always download & load CastleTvProvider (v48) FIRST as main provider
-            val castleInstalled = runCatching {
-                val cfgUrl = remoteCfg.everythingPluginUrl
-                val useUrl = if (
-                    cfgUrl.isBlank() ||
-                    cfgUrl.contains("moviebox", ignoreCase = true) ||
-                    cfgUrl.contains("phisher", ignoreCase = true)
-                ) {
-                    CASTLE_FALLBACK_URL
-                } else {
-                    cfgUrl
-                }
-                val useVer = if (useUrl == CASTLE_FALLBACK_URL) 48 else remoteCfg.everythingPluginVersion
+            // 2. Pre-configure Phisher MovieBoxProvider API Host to apig.inmoviebox.com
+            configureMovieBoxHost()
+
+            // 3. Load Phisher MovieBoxProvider (v56) FIRST as the sole EVERYTHING backend
+            val movieBoxInstalled = runCatching {
                 ensureDirectPlugin(
-                    targetName = CASTLE_NAME,
-                    cs3Url = useUrl,
-                    repoUrl = CNC_REPO_URL,
-                    defaultVersion = useVer
+                    targetName = PHISHER_MOVIEBOX_NAME,
+                    cs3Url = PHISHER_MOVIEBOX_FALLBACK_URL,
+                    repoUrl = PHISHER_REPO_URL,
+                    defaultVersion = PHISHER_MOVIEBOX_VERSION
                 )
             }.onFailure { t ->
-                Log.e(TAG, "Failed ensuring CastleTvProvider", t)
-                _loadErrors.value = _loadErrors.value + (CASTLE_NAME to (t.message ?: t::class.java.simpleName))
+                Log.e(TAG, "Failed ensuring Phisher MovieBoxProvider", t)
+                _loadErrors.value = _loadErrors.value + (PHISHER_MOVIEBOX_NAME to (t.message ?: t::class.java.simpleName))
             }.getOrNull()
 
-            // 2. Load remaining plugins (MovieBox backend, Toonstream, Live)
-            coroutineScope {
-                val movieBoxBackendDeferred = this.async {
-                    runCatching {
-                        ensureDirectPlugin(
-                            targetName = MOVIEBOX_BACKEND_NAME,
-                            cs3Url = MOVIEBOX_BACKEND_URL,
-                            repoUrl = CNC_REPO_URL,
-                            defaultVersion = 58
-                        )
-                    }.getOrNull()
-                }
-                val toonDeferred = this.async {
-                    ensureDirectPlugin(
-                        targetName = TOONSTREAM_PLUGIN_NAME,
-                        cs3Url = remoteCfg.animePluginUrl.ifBlank { TOONSTREAM_FALLBACK_URL },
-                        repoUrl = remoteCfg.animeRepoUrl.ifBlank { PHISHER_REPO_URL },
-                        defaultVersion = remoteCfg.animePluginVersion
-                    )
-                }
-                listOfNotNull(
-                    castleInstalled,
-                    movieBoxBackendDeferred.await(),
-                    toonDeferred.await()
+            // 4. Load Toonstream for ANIME mode
+            val toonInstalled = runCatching {
+                ensureDirectPlugin(
+                    targetName = TOONSTREAM_PLUGIN_NAME,
+                    cs3Url = remoteCfg.animePluginUrl.ifBlank { TOONSTREAM_FALLBACK_URL },
+                    repoUrl = remoteCfg.animeRepoUrl.ifBlank { PHISHER_REPO_URL },
+                    defaultVersion = remoteCfg.animePluginVersion
                 )
-            }
+            }.getOrNull()
+
+            listOfNotNull(movieBoxInstalled, toonInstalled)
         }
     }
 
@@ -498,8 +501,12 @@ class CloudStreamRuntime(private val context: Context) {
         val instance = clazz.getDeclaredConstructor().newInstance() as BasePlugin
         instance.filename = file.absolutePath
 
+        if (pluginData.internalName.contains("moviebox", ignoreCase = true)) {
+            configureMovieBoxHost()
+        }
         if (instance is Plugin) {
             if (manifest.requiresResources) {
+                var loadedRes: android.content.res.Resources? = null
                 runCatching {
                     val pkgInfo = context.packageManager.getPackageArchiveInfo(
                         file.absolutePath,
@@ -508,9 +515,26 @@ class CloudStreamRuntime(private val context: Context) {
                     pkgInfo?.applicationInfo?.let { appInfo ->
                         appInfo.sourceDir = file.absolutePath
                         appInfo.publicSourceDir = file.absolutePath
-                        instance.resources = context.packageManager.getResourcesForApplication(appInfo)
+                        loadedRes = context.packageManager.getResourcesForApplication(appInfo)
                     }
                 }
+                if (loadedRes == null) {
+                    runCatching {
+                        val am = android.content.res.AssetManager::class.java.getDeclaredConstructor().newInstance()
+                        val addAssetPath = am.javaClass.getMethod("addAssetPath", String::class.java)
+                        addAssetPath.invoke(am, file.absolutePath)
+                        @Suppress("DEPRECATION")
+                        loadedRes = android.content.res.Resources(
+                            am,
+                            context.resources.displayMetrics,
+                            context.resources.configuration
+                        )
+                    }.onFailure { t ->
+                        Log.e(TAG, "AssetManager fallback failed for ${file.name}", t)
+                    }
+                }
+                instance.resources = loadedRes
+                Log.i(TAG, "Plugin ${pluginData.name} resources attached=${loadedRes != null}")
             }
             instance.load(context)
         } else {
@@ -588,18 +612,58 @@ class CloudStreamRuntime(private val context: Context) {
             }
         }
 
-    suspend fun extractLinks(provider: MainAPI, data: String): Result<ExtractedMedia> =
+    suspend fun extractLinks(
+        provider: MainAPI,
+        data: String,
+        maxWaitMs: Long = 8_000L,
+        earlyGraceMs: Long = 1_200L
+    ): Result<ExtractedMedia> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val links = mutableListOf<ExtractorLink>()
-                val subs = mutableListOf<SubtitleFile>()
-                provider.loadLinks(
-                    data = data,
-                    isCasting = false,
-                    subtitleCallback = { sub -> synchronized(subs) { subs.add(sub) } },
-                    callback = { link -> synchronized(links) { links.add(link) } }
-                )
-                ExtractedMedia(links = links.toList(), subtitles = subs.toList())
+                val links = java.util.Collections.synchronizedList(mutableListOf<ExtractorLink>())
+                val subs = java.util.Collections.synchronizedList(mutableListOf<SubtitleFile>())
+                val firstFound = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val hindiFound = kotlinx.coroutines.CompletableDeferred<Unit>()
+                var err: Throwable? = null
+
+                val worker = launch {
+                    runCatching {
+                        provider.loadLinks(
+                            data = data,
+                            isCasting = false,
+                            subtitleCallback = { sub -> subs.add(sub) },
+                            callback = { link ->
+                                if (isValidHttpLink(link)) {
+                                    links.add(link)
+                                    firstFound.complete(Unit)
+                                    val meta = "${link.name} ${link.source}".lowercase()
+                                    if (meta.contains("hindi") || meta.contains("hin")) {
+                                        hindiFound.complete(Unit)
+                                    }
+                                }
+                            }
+                        )
+                    }.onFailure { err = it }
+                    firstFound.complete(Unit)
+                    hindiFound.complete(Unit)
+                }
+
+                // Wait for first valid link (capped at maxWaitMs)
+                kotlinx.coroutines.withTimeoutOrNull(maxWaitMs) {
+                    firstFound.await()
+                }
+                // Wait briefly for a Hindi link if not received yet
+                if (links.isNotEmpty() && !hindiFound.isCompleted && worker.isActive && earlyGraceMs > 0L) {
+                    kotlinx.coroutines.withTimeoutOrNull(earlyGraceMs) {
+                        hindiFound.await()
+                    }
+                }
+                worker.cancel()
+
+                val snapLinks = synchronized(links) { links.toList() }
+                val snapSubs = synchronized(subs) { subs.toList() }
+                if (snapLinks.isEmpty() && err != null) throw err!!
+                ExtractedMedia(links = snapLinks, subtitles = snapSubs)
             }
         }
 

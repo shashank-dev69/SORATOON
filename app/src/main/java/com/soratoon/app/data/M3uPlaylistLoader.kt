@@ -37,7 +37,7 @@ object M3uPlaylistLoader {
         runCatching {
             val req = Request.Builder()
                 .url(url.trim())
-                .header("User-Agent", USER_AGENT)
+                .header("User-Agent", "TiviMate/4.7.0")
                 .build()
             val body = http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("HTTP ${resp.code} loading M3U")
@@ -87,6 +87,15 @@ object M3uPlaylistLoader {
                         }
                         key.equals("inputstream.adaptive.license_key", ignoreCase = true) -> {
                             pendingDrmKey = value
+                        }
+                        key.equals("inputstream.adaptive.stream_headers", ignoreCase = true) -> {
+                            value.split("&").forEach { pair ->
+                                val hKey = pair.substringBefore("=").trim()
+                                val hVal = pair.substringAfter("=", "").trim()
+                                if (hKey.isNotBlank() && hVal.isNotBlank()) {
+                                    pendingHeaders[hKey] = hVal
+                                }
+                            }
                         }
                     }
                 }
@@ -161,9 +170,38 @@ object M3uPlaylistLoader {
                                 drmKeysJson = rawLicense.trim()
                             }
                             rawLicense.contains(":") && !rawLicense.startsWith("http", ignoreCase = true) -> {
-                                val parts = rawLicense.split(":", limit = 2)
-                                drmKid = parts.getOrNull(0)?.trim()
-                                drmKey = parts.getOrNull(1)?.trim()
+                                val pairs = rawLicense.split(",").mapNotNull { entry ->
+                                    val p = entry.split(":", limit = 2)
+                                    val kId = p.getOrNull(0)?.trim().orEmpty()
+                                    val kVal = p.getOrNull(1)?.trim().orEmpty()
+                                    if (kId.isNotBlank() && kVal.isNotBlank()) kId to kVal else null
+                                }
+                                if (pairs.size == 1) {
+                                    drmKid = pairs[0].first
+                                    drmKey = pairs[0].second
+                                } else if (pairs.size > 1) {
+                                    drmKid = pairs[0].first
+                                    drmKey = pairs[0].second
+                                    val keysArr = org.json.JSONArray()
+                                    pairs.forEach { (kidHex, keyHex) ->
+                                        val kidB64 = hexToBase64Url(kidHex)
+                                        val keyB64 = hexToBase64Url(keyHex)
+                                        if (kidB64 != null && keyB64 != null) {
+                                            keysArr.put(
+                                                JSONObject()
+                                                    .put("kty", "oct")
+                                                    .put("kid", kidB64)
+                                                    .put("k", keyB64)
+                                            )
+                                        }
+                                    }
+                                    if (keysArr.length() > 0) {
+                                        drmKeysJson = JSONObject()
+                                            .put("keys", keysArr)
+                                            .put("type", "temporary")
+                                            .toString()
+                                    }
+                                }
                             }
                             rawLicense.startsWith("http", ignoreCase = true) -> {
                                 drmLicenseUrl = rawLicense.trim()
@@ -223,6 +261,18 @@ object M3uPlaylistLoader {
         val regex = Regex("""$attr="([^"]*)"""", RegexOption.IGNORE_CASE)
         return regex.find(line)?.groupValues?.getOrNull(1)
     }
+
+    private fun hexToBase64Url(hex: String): String? = runCatching {
+        val clean = hex.trim()
+        if (clean.isEmpty() || clean.length % 2 != 0) return null
+        val bytes = ByteArray(clean.length / 2) { i ->
+            clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        android.util.Base64.encodeToString(
+            bytes,
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
+        )
+    }.getOrNull()
 
     private class M3uChannelBuilder(
         val name: String,

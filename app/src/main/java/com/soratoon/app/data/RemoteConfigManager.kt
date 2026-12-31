@@ -30,7 +30,7 @@ data class SoratoonRemoteConfig(
     val liveRepoUrl: String = "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json",
     val livePluginUrl: String = "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/builds/JioTVPlusProvider.cs3",
     val livePluginVersion: Int = 2,
-    val liveM3uUrl: String = "https://sxcce.dpdns.org/jtv.m3u"
+    val liveM3uUrl: String = "https://premiumplugx.live/stb/playlist.php"
 )
 
 object RemoteConfigManager {

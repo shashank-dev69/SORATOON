@@ -123,6 +123,9 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
     private val _searchResults = MutableStateFlow<List<Pair<MainAPI, SearchResponse>>>(emptyList())
     val searchResults: StateFlow<List<Pair<MainAPI, SearchResponse>>> = _searchResults.asStateFlow()
 
+    private val _liveSearchResults = MutableStateFlow<List<M3uChannel>>(emptyList())
+    val liveSearchResults: StateFlow<List<M3uChannel>> = _liveSearchResults.asStateFlow()
+
     private val _searching = MutableStateFlow(false)
     val searching: StateFlow<Boolean> = _searching.asStateFlow()
 
@@ -182,14 +185,10 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
                 it.name.contains("toonstream", ignoreCase = true) ||
                     fileName.contains("toonstream", ignoreCase = true)
             }
+            // Home, Search, Play & Download ALL use Phisher MovieBoxProvider (apig.inmoviebox.com)
             ContentMode.EVERYTHING -> list.firstOrNull {
                 val fileName = it.sourcePlugin?.substringAfterLast('/') ?: ""
-                it.javaClass.name.contains("CastleTvProvider", ignoreCase = true) ||
-                    it.name.contains("castle", ignoreCase = true) ||
-                    fileName.contains("castle", ignoreCase = true)
-            } ?: list.firstOrNull {
-                val fileName = it.sourcePlugin?.substringAfterLast('/') ?: ""
-                it.javaClass.name.contains("MovieBoxProvider", ignoreCase = true) ||
+                it.javaClass.name.contains("MovieBox", ignoreCase = true) ||
                     it.name.contains("moviebox", ignoreCase = true) ||
                     fileName.contains("moviebox", ignoreCase = true)
             }
@@ -207,23 +206,20 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
     fun setContentMode(mode: ContentMode) {
         if (_contentMode.value == mode) return
         homeJob?.cancel()
+        searchJob?.cancel()
         _homeLoading.value = false
         _contentMode.value = mode
         _homeLists.value = emptyList()
         _searchResults.value = emptyList()
+        _liveSearchResults.value = emptyList()
+        _searching.value = false
         _selectedLiveCategory.value = null
 
         val cfg = RemoteConfigManager.config.value
         if (mode == ContentMode.LIVE_CHANNELS) {
             _m3uModeActive.value = true
-            val m3uUrl = when {
-                cfg.livePluginUrl.endsWith(".m3u", ignoreCase = true) ||
-                    cfg.livePluginUrl.endsWith(".m3u8", ignoreCase = true) -> cfg.livePluginUrl
-                else -> cfg.liveM3uUrl
-            }
-            if (m3uUrl.isNotBlank()) {
-                loadM3uPlaylist(m3uUrl)
-            }
+            val m3uUrl = cfg.liveM3uUrl.ifBlank { "https://premiumplugx.live/stb/playlist.php" }
+            loadM3uPlaylist(m3uUrl)
             return
         } else {
             _m3uModeActive.value = false
@@ -249,7 +245,7 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
             val cfg = RemoteConfigManager.config.value
             val targetUrl = customUrl?.trim()?.takeIf { it.isNotBlank() }
                 ?: _m3uCurrentUrl.value.takeIf { it.isNotBlank() }
-                ?: cfg.liveM3uUrl.ifBlank { "https://sxcce.dpdns.org/jtv.m3u" }
+                ?: cfg.liveM3uUrl.ifBlank { "https://premiumplugx.live/stb/playlist.php" }
             loadM3uPlaylist(targetUrl)
         }
     }
@@ -650,20 +646,41 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
     fun search(query: String) {
         val q = query.trim()
         searchJob?.cancel()
+        val mode = _contentMode.value
+
+        if (mode == ContentMode.LIVE_CHANNELS) {
+            _searchResults.value = emptyList()
+            _searching.value = false
+            if (q.isBlank()) {
+                _liveSearchResults.value = emptyList()
+                return
+            }
+            val all = _m3uPlaylist.value?.allChannels.orEmpty()
+            _liveSearchResults.value = all.filter { ch ->
+                ch.name.contains(q, ignoreCase = true) || ch.group.contains(q, ignoreCase = true)
+            }.sortedWith(
+                compareBy<M3uChannel>(
+                    { !it.name.startsWith(q, ignoreCase = true) },
+                    { !it.name.contains(q, ignoreCase = true) }
+                )
+            )
+            return
+        }
+
+        _liveSearchResults.value = emptyList()
         if (q.isBlank()) {
             _searchResults.value = emptyList()
             _searching.value = false
             return
         }
-        val baseTargets = _selectedProvider.value?.let { listOf(it) } ?: providers.value
-        val secondaryInEverything = if (_contentMode.value == ContentMode.EVERYTHING) {
-            findSecondaryBackend(exclude = baseTargets.firstOrNull())
-        } else null
-        val targets = (baseTargets + listOfNotNull(secondaryInEverything)).distinctBy { System.identityHashCode(it) }
-        if (targets.isEmpty()) {
+        val modeProvider = pickProviderForMode(mode, providers.value)
+        if (modeProvider == null) {
+            _searchResults.value = emptyList()
+            _searching.value = false
             _statusMessage.value = "Provider is still loading"
             return
         }
+        val targets = listOf(modeProvider)
         searchJob = viewModelScope.launch {
             _searching.value = true
             val aggregated = mutableListOf<Pair<MainAPI, SearchResponse>>()
@@ -691,21 +708,19 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }
-            val primaryProvider = baseTargets.firstOrNull()
-            if (primaryProvider != null) {
-                _homeLists.value
-                    .flatMap { it.list }
-                    .filter { it.name.contains(q, ignoreCase = true) }
-                    .forEach { item ->
-                        val owner = providers.value.firstOrNull {
-                            item.apiName.isNotBlank() && it.name.equals(item.apiName, ignoreCase = true)
-                        } ?: primaryProvider
-                        val tk = normSearchKey(item)
-                        if (seenUrls.add(item.url) && (tk.isBlank() || seenTitles.add(tk))) {
-                            aggregated.add(owner to item)
-                        }
+            val primaryProvider = modeProvider
+            _homeLists.value
+                .flatMap { it.list }
+                .filter { it.name.contains(q, ignoreCase = true) }
+                .forEach { item ->
+                    val owner = providers.value.firstOrNull {
+                        item.apiName.isNotBlank() && it.name.equals(item.apiName, ignoreCase = true)
+                    } ?: primaryProvider
+                    val tk = normSearchKey(item)
+                    if (seenUrls.add(item.url) && (tk.isBlank() || seenTitles.add(tk))) {
+                        aggregated.add(owner to item)
                     }
-            }
+                }
             val sorted = aggregated.sortedWith(
                 compareBy<Pair<MainAPI, SearchResponse>>(
                     { !it.second.name.startsWith(q, ignoreCase = true) },
@@ -727,21 +742,23 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
             var activeProvider = resolvedProvider
             var detailRes = runtime.loadDetails(activeProvider, item.url)
 
-            // If primary detail failed or returned null in EVERYTHING mode, fallback to secondary backend (MovieBox / CastleTV)
+            // If primary detail failed or returned null in EVERYTHING mode, fallback across CastleTV -> MovieBox
             val primaryResp = detailRes.getOrNull()
             if ((detailRes.isFailure || primaryResp == null) && _contentMode.value == ContentMode.EVERYTHING) {
-                val backup = findSecondaryBackend(exclude = activeProvider)
-                if (backup != null) {
+                val normTarget = item.name.lowercase().replace(Regex("""\s*\(\d{4}\).*$"""), "").replace(Regex("""[^a-z0-9]"""), "")
+                for (backup in findSecondaryBackends(exclude = activeProvider)) {
                     val backupHits = runtime.searchProvider(backup, item.name).getOrNull().orEmpty()
-                    val normTarget = item.name.lowercase().replace(Regex("""\s*\(\d{4}\).*$"""), "").replace(Regex("""[^a-z0-9]"""), "")
                     val backupItem = backupHits.firstOrNull {
                         it.name.lowercase().replace(Regex("""\s*\(\d{4}\).*$"""), "").replace(Regex("""[^a-z0-9]"""), "") == normTarget
+                    } ?: backupHits.firstOrNull {
+                        it.name.contains(item.name, ignoreCase = true)
                     }
                     if (backupItem != null) {
                         val fbDetail = runtime.loadDetails(backup, backupItem.url)
                         if (fbDetail.isSuccess && fbDetail.getOrNull() != null) {
                             activeProvider = backup
                             detailRes = fbDetail
+                            break
                         }
                     }
                 }
@@ -774,6 +791,9 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
                             loading = false,
                             response = resp
                         )
+                        if (resp is MovieLoadResponse) {
+                            prefetchStreams(activeProvider, resp.dataUrl)
+                        }
                     }
                 }
                 .onFailure { err ->
@@ -808,31 +828,22 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
         _detailState.value = null
     }
 
-    private fun isCastleProvider(p: MainAPI): Boolean {
-        return p.javaClass.name.contains("CastleTvProvider", ignoreCase = true) ||
-            p.name.contains("castle", ignoreCase = true) ||
-            (p.sourcePlugin?.contains("castle", ignoreCase = true) == true)
-    }
-
+    private fun isCineTvProvider(p: MainAPI): Boolean = false
+    private fun isCastleProvider(p: MainAPI): Boolean = false
     private fun isMovieBoxProvider(p: MainAPI): Boolean {
-        return p.javaClass.name.contains("MovieBoxProvider", ignoreCase = true) ||
+        return p.javaClass.name.contains("MovieBox", ignoreCase = true) ||
             p.name.contains("moviebox", ignoreCase = true) ||
             (p.sourcePlugin?.contains("moviebox", ignoreCase = true) == true)
     }
 
-    private fun findSecondaryBackend(exclude: MainAPI? = null): MainAPI? {
-        if (exclude != null && isCastleProvider(exclude)) {
-            return providers.value.firstOrNull { it !== exclude && isMovieBoxProvider(it) }
-        }
-        return providers.value.firstOrNull { it !== exclude && isCastleProvider(it) }
-            ?: providers.value.firstOrNull { it !== exclude && isMovieBoxProvider(it) }
-    }
+    private fun findSecondaryBackends(exclude: MainAPI? = null): List<MainAPI> = emptyList()
+
+    private fun findSecondaryBackend(exclude: MainAPI? = null): MainAPI? = null
 
     private fun backendSourceTag(p: MainAPI): String {
         return when {
             isMovieBoxProvider(p) -> "MovieBox"
-            isCastleProvider(p) -> "CastleTV"
-            else -> p.name.ifBlank { "Backup" }
+            else -> p.name.ifBlank { "MovieBox" }
         }
     }
 
@@ -958,6 +969,50 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
         return if (viaSearch.isSuccess && !viaSearch.getOrNull()?.links.isNullOrEmpty()) viaSearch else null
     }
 
+    private var extractJob: kotlinx.coroutines.Job? = null
+    private var downloadPickerJob: kotlinx.coroutines.Job? = null
+    private val extractedCache = java.util.concurrent.ConcurrentHashMap<String, ExtractedMedia>()
+
+    private fun fastStreamScore(opt: StreamOption): Int {
+        val labelLower = opt.label.lowercase()
+        val urlLower = opt.url.substringBefore('?').lowercase()
+        val isHindi = labelLower.contains("hindi") || labelLower.contains(" hin") ||
+            (labelLower.contains("dubbed") && !labelLower.contains("english dub"))
+        val isMovieBox = labelLower.contains("moviebox") ||
+            labelLower.contains("mavonyx") ||
+            opt.url.contains("hakunaymatata", ignoreCase = true) ||
+            opt.url.contains("officialmoviebox", ignoreCase = true)
+        val isDirectMp4 = urlLower.endsWith(".mp4") || urlLower.endsWith(".mkv") ||
+            (!opt.url.contains("m3u8", ignoreCase = true) && !urlLower.endsWith(".mpd") && !opt.isDash)
+        val isHls = opt.url.contains("m3u8", ignoreCase = true)
+        var score = 0
+        // Priority: ONLY MovieBox (Hindi first, then best quality/direct MP4)
+        if (isMovieBox) score += 1000
+        if (isMovieBox && isHindi) score += 1000
+        if (isDirectMp4) score += 80
+        if (isHls) score += 20
+        score += when (opt.quality) {
+            1080 -> 20
+            720 -> 16
+            2160 -> 10
+            1440 -> 8
+            480 -> 6
+            else -> 4
+        }
+        return score
+    }
+
+    private fun prefetchStreams(provider: MainAPI, data: String) {
+        if (data.isBlank() || extractedCache.containsKey(data)) return
+        viewModelScope.launch {
+            val res = runtime.extractLinks(provider, data, maxWaitMs = 9_000L, earlyGraceMs = 4_500L)
+            val media = res.getOrNull()
+            if (media != null && media.links.isNotEmpty()) {
+                extractedCache[data] = media
+            }
+        }
+    }
+
     fun extractStreams(
         provider: MainAPI,
         data: String,
@@ -968,28 +1023,37 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
         fallbackProvider: MainAPI? = null,
         fallbackProviders: List<MainAPI> = emptyList()
     ) {
-        viewModelScope.launch {
-            _extractState.value = ExtractState(title = title, loading = true)
+        extractJob?.cancel()
+        extractJob = viewModelScope.launch {
+            val cached = extractedCache[data]
+            if (cached == null) {
+                _extractState.value = ExtractState(title = title, loading = true)
+            }
             val effectiveMode = explicitMode ?: _contentMode.value.name
-            val secondaryBackend = if (effectiveMode == ContentMode.EVERYTHING.name) {
-                findSecondaryBackend(exclude = provider)
-            } else null
+            val secondaryBackends = if (effectiveMode == ContentMode.EVERYTHING.name) {
+                findSecondaryBackends(exclude = provider)
+            } else emptyList()
 
-            // Run primary (CastleTV) and backend (MovieBox) extraction in parallel (backend capped so playback stays fast)
-            val (primaryResult, backupResult) = coroutineScope {
-                val primaryDef = async { runtime.extractLinks(provider, data) }
-                val backupDef = if (secondaryBackend != null) {
+            val (primaryResult, backupResults) = if (cached != null) {
+                Result.success(cached) to emptyList()
+            } else coroutineScope {
+                val primaryDef = async { runtime.extractLinks(provider, data, maxWaitMs = 9_000L, earlyGraceMs = 5_000L) }
+                val backupDefs = secondaryBackends.map { bk ->
                     async {
-                        kotlinx.coroutines.withTimeoutOrNull(8_000L) {
-                            runCatching { extractViaBackend(secondaryBackend, title, data) }.getOrNull()
+                        bk to kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                            runCatching { extractViaBackend(bk, title, data) }.getOrNull()
                         }
                     }
-                } else null
-                primaryDef.await() to backupDef?.await()
+                }
+                primaryDef.await() to backupDefs.awaitAll()
             }
+            primaryResult.getOrNull()?.takeIf { it.links.isNotEmpty() }?.let { extractedCache[data] = it }
 
             fun toStreamOptions(media: ExtractedMedia, sourceTag: String? = null): List<StreamOption> {
-                return media.links.map { link ->
+                return media.links.filter { link ->
+                    val u = link.url.trim()
+                    u.isNotBlank() && (u.startsWith("http://", ignoreCase = true) || u.startsWith("https://", ignoreCase = true))
+                }.map { link ->
                     val drm = link as? DrmExtractorLink
                     val baseLabel = "${link.name} (${link.quality}p)"
                     val finalLabel = if (!sourceTag.isNullOrBlank() && !baseLabel.contains(sourceTag, ignoreCase = true)) {
@@ -998,7 +1062,7 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
                         baseLabel
                     }
                     StreamOption(
-                        url = link.url,
+                        url = link.url.trim(),
                         label = finalLabel,
                         quality = link.quality,
                         referer = link.referer,
@@ -1012,39 +1076,41 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
             }
 
             val primaryMedia = primaryResult.getOrNull()
-            val backupMedia = backupResult?.getOrNull()
-            val backupTag = secondaryBackend?.let { backendSourceTag(it) } ?: "MovieBox"
-
-            val primaryOptions = if (primaryMedia != null) toStreamOptions(primaryMedia) else emptyList()
-            val backupOptions = if (backupMedia != null) toStreamOptions(backupMedia, backupTag) else emptyList()
+            val primaryTag = backendSourceTag(provider)
+            val primaryOptions = if (primaryMedia != null) toStreamOptions(primaryMedia, primaryTag) else emptyList()
 
             val seenUrls = hashSetOf<String>()
             val combinedOptions = buildList {
                 primaryOptions.forEach { if (seenUrls.add(it.url)) add(it) }
-                backupOptions.forEach { if (seenUrls.add(it.url)) add(it) }
-            }
+                for ((bk, bkRes) in backupResults) {
+                    val bkMedia = bkRes?.getOrNull() ?: continue
+                    toStreamOptions(bkMedia, backendSourceTag(bk)).forEach { if (seenUrls.add(it.url)) add(it) }
+                }
+            }.sortedByDescending { fastStreamScore(it) }
 
             var finalSubs = buildList {
                 primaryMedia?.subtitles?.forEach { add(SubtitleOption(it.url, it.lang)) }
-                backupMedia?.subtitles?.forEach { sub ->
-                    if (none { it.url == sub.url }) add(SubtitleOption(sub.url, sub.lang))
+                for ((_, bkRes) in backupResults) {
+                    bkRes?.getOrNull()?.subtitles?.forEach { sub ->
+                        if (none { it.url == sub.url }) add(SubtitleOption(sub.url, sub.lang))
+                    }
                 }
             }
 
             var finalOptions = combinedOptions
 
-            // Try any extra explicit fallbacks if both primary and backend are empty
             if (finalOptions.isEmpty()) {
+                val tried = secondaryBackends.toSet()
                 val extraFallbacks = buildList {
                     if (fallbackProvider != null) add(fallbackProvider)
                     addAll(fallbackProviders)
                 }.distinctBy { System.identityHashCode(it) }
                 for (fb in extraFallbacks) {
-                    if (fb === secondaryBackend) continue
-                    val fbRes = runtime.extractLinks(fb, data)
+                    if (fb in tried) continue
+                    val fbRes = runtime.extractLinks(fb, data, maxWaitMs = 9_000L)
                     val fbMedia = fbRes.getOrNull()
                     if (fbRes.isSuccess && fbMedia != null && fbMedia.links.isNotEmpty()) {
-                        finalOptions = toStreamOptions(fbMedia)
+                        finalOptions = toStreamOptions(fbMedia, backendSourceTag(fb)).sortedByDescending { fastStreamScore(it) }
                         finalSubs = fbMedia.subtitles.map { SubtitleOption(it.url, it.lang) }
                         break
                     }
@@ -1053,8 +1119,8 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
 
             if (finalOptions.isEmpty()) {
                 val errMsg = primaryResult.exceptionOrNull()?.message
-                    ?: backupResult?.exceptionOrNull()?.message
-                    ?: "No playable streams found."
+                    ?: backupResults.firstNotNullOfOrNull { it.second?.exceptionOrNull()?.message }
+                    ?: "No playable streams found (try a released movie or check connection)."
                 _extractState.value = ExtractState(
                     title = title,
                     loading = false,
@@ -1062,23 +1128,22 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
                 )
             } else {
                 val preferred = AppSettings.defaultQuality.value.toIntOrNull()
-                val primaryCount = primaryOptions.size
-                val initialIdx = if (primaryCount > 0) {
-                    // Prefer best CastleTV stream first; PlayerActivity auto-switches to MovieBox backup if CastleTV fails
-                    if (preferred != null) {
-                        (0 until primaryCount).firstOrNull { finalOptions[it].quality == preferred }
-                            ?: (0 until primaryCount).maxByOrNull { finalOptions[it].quality } ?: 0
-                    } else {
-                        (0 until primaryCount).maxByOrNull { finalOptions[it].quality } ?: 0
-                    }
-                } else {
-                    if (preferred != null) {
-                        finalOptions.indexOfFirst { it.quality == preferred }.takeIf { it >= 0 }
-                            ?: finalOptions.indices.maxByOrNull { finalOptions[it].quality } ?: 0
-                    } else {
-                        finalOptions.indices.maxByOrNull { finalOptions[it].quality } ?: 0
-                    }
+                fun isMbOption(opt: StreamOption): Boolean {
+                    val l = opt.label.lowercase()
+                    return l.contains("moviebox") || l.contains("mavonyx") ||
+                        opt.url.contains("hakunaymatata", ignoreCase = true) ||
+                        opt.url.contains("officialmoviebox", ignoreCase = true)
                 }
+                fun isHindiOption(opt: StreamOption): Boolean {
+                    val l = opt.label.lowercase()
+                    return l.contains("hindi") || l.contains(" hin")
+                }
+                val mbIndices = finalOptions.indices.filter { isMbOption(finalOptions[it]) }
+                val basePool = if (mbIndices.isNotEmpty()) mbIndices else finalOptions.indices.toList()
+                val hindiInBase = basePool.filter { isHindiOption(finalOptions[it]) }
+                val pool = if (hindiInBase.isNotEmpty()) hindiInBase else basePool
+                val initialIdx = (if (preferred != null) pool.firstOrNull { finalOptions[it].quality == preferred } else null)
+                    ?: pool.first()
                 val watchId = data.ifBlank { title }
                 val savedPos = com.soratoon.app.data.WatchHistoryStore.getSavedPosition(watchId)
                 _extractState.value = null
@@ -1099,6 +1164,7 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun closeExtract() {
+        extractJob?.cancel()
         _extractState.value = null
     }
 
@@ -1112,7 +1178,10 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
             _downloadPickerState.value = DownloadPickerState(title = title, posterUrl = posterUrl, loading = true)
 
             suspend fun buildOptions(media: ExtractedMedia): List<StreamOption> {
-                val nonDrm = media.links.filterNot { link ->
+                val nonDrm = media.links.filter { link ->
+                    val u = link.url.trim()
+                    u.isNotBlank() && (u.startsWith("http://", ignoreCase = true) || u.startsWith("https://", ignoreCase = true))
+                }.filterNot { link ->
                     val drm = link as? DrmExtractorLink
                     drm != null && (!drm.licenseUrl.isNullOrBlank() || !drm.kid.isNullOrBlank())
                 }
@@ -1161,11 +1230,18 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
                 return if (filtered.isNotEmpty()) filtered else baseOptions
             }
 
-            val secondaryBackend = if (_contentMode.value == ContentMode.EVERYTHING) {
-                findSecondaryBackend(exclude = provider)
-            } else null
+            val secondaryBackends = if (_contentMode.value == ContentMode.EVERYTHING) {
+                findSecondaryBackends(exclude = provider)
+            } else emptyList()
 
-            val primaryRes = runtime.extractLinks(provider, data)
+            val cachedMedia = extractedCache[data]
+            val primaryRes = if (cachedMedia != null) {
+                Result.success(cachedMedia)
+            } else {
+                runtime.extractLinks(provider, data, maxWaitMs = 8_000L, earlyGraceMs = 2_400L).also { r ->
+                    r.getOrNull()?.takeIf { it.links.isNotEmpty() }?.let { extractedCache[data] = it }
+                }
+            }
             val primaryMedia = primaryRes.getOrNull()
             val primaryTag = backendSourceTag(provider)
             val primaryOptions = if (primaryRes.isSuccess && primaryMedia != null && primaryMedia.links.isNotEmpty()) {
@@ -1173,31 +1249,49 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
                     if (!opt.label.contains(primaryTag, ignoreCase = true)) {
                         opt.copy(label = "$primaryTag • ${opt.label}")
                     } else opt
-                }
+                }.sortedByDescending { fastStreamScore(it) }
             } else emptyList()
 
-            // Always fetch backend (MovieBox) download options alongside CastleTV!
+            // Always fetch remaining backend (CastleTV -> MovieBox) download options alongside primary!
             val backupTimeoutMs = if (primaryOptions.isEmpty()) 15_000L else 10_000L
-            val backupRes = if (secondaryBackend != null) {
-                kotlinx.coroutines.withTimeoutOrNull(backupTimeoutMs) {
-                    runCatching { extractViaBackend(secondaryBackend, title, data) }.getOrNull()
-                }
-            } else null
-
-            val backupMedia = backupRes?.getOrNull()
-            val backupTag = secondaryBackend?.let { backendSourceTag(it) } ?: "MovieBox"
-            val backupOptions = if (backupRes != null && backupRes.isSuccess && backupMedia != null && backupMedia.links.isNotEmpty()) {
-                buildOptions(backupMedia).map { opt ->
-                    if (!opt.label.contains(backupTag, ignoreCase = true)) {
-                        opt.copy(label = "$backupTag • ${opt.label}")
-                    } else opt
-                }
-            } else emptyList()
+            val backupResults = coroutineScope {
+                secondaryBackends.map { bk ->
+                    async {
+                        bk to kotlinx.coroutines.withTimeoutOrNull(backupTimeoutMs) {
+                            runCatching { extractViaBackend(bk, title, data) }.getOrNull()
+                        }
+                    }
+                }.awaitAll()
+            }
 
             val seenUrls = hashSetOf<String>()
+            val allDownloadGroups = buildList {
+                add(provider to primaryOptions)
+                for ((bk, bkRes) in backupResults) {
+                    val bkMedia = bkRes?.getOrNull() ?: continue
+                    val bkTag = backendSourceTag(bk)
+                    val opts = buildOptions(bkMedia).map { opt ->
+                        if (!opt.label.contains(bkTag, ignoreCase = true)) {
+                            opt.copy(label = "$bkTag • ${opt.label}")
+                        } else opt
+                    }
+                    add(bk to opts)
+                }
+            }
+            val orderedDownloadGroups = if (_contentMode.value == ContentMode.EVERYTHING) {
+                allDownloadGroups.sortedBy { (p, _) ->
+                    when {
+                        isCineTvProvider(p) -> 0
+                        isCastleProvider(p) -> 1
+                        isMovieBoxProvider(p) -> 2
+                        else -> 3
+                    }
+                }
+            } else allDownloadGroups
             val finalOptions = buildList {
-                primaryOptions.forEach { if (seenUrls.add(it.url)) add(it) }
-                backupOptions.forEach { if (seenUrls.add(it.url)) add(it) }
+                for ((_, opts) in orderedDownloadGroups) {
+                    opts.forEach { if (seenUrls.add(it.url)) add(it) }
+                }
             }
 
             if (finalOptions.isNotEmpty()) {
@@ -1208,13 +1302,14 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
                     options = finalOptions
                 )
             } else {
-                val totalRawLinks = (primaryMedia?.links?.size ?: 0) + (backupMedia?.links?.size ?: 0)
+                val totalRawLinks = (primaryMedia?.links?.size ?: 0) +
+                    backupResults.sumOf { it.second?.getOrNull()?.links?.size ?: 0 }
                 val errMsg = when {
                     totalRawLinks > 0 ->
                         "Only protected/DASH stream available for this episode (no MP4/HLS download link)."
                     else ->
                         primaryRes.exceptionOrNull()?.message
-                            ?: backupRes?.exceptionOrNull()?.message
+                            ?: backupResults.firstNotNullOfOrNull { it.second?.exceptionOrNull()?.message }
                             ?: "No downloadable streams found."
                 }
                 _downloadPickerState.value = DownloadPickerState(

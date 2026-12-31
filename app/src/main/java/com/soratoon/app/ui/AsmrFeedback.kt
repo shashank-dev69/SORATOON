@@ -74,30 +74,15 @@ object AsmrSound {
 
 fun Modifier.asmrClickable(
     @Suppress("UNUSED_PARAMETER") scaleDown: Float = 0.95f,
-    focusShape: Shape = RoundedCornerShape(8.dp),
+    @Suppress("UNUSED_PARAMETER") focusShape: Shape = RoundedCornerShape(8.dp),
     onClick: () -> Unit
 ): Modifier = composed {
     val haptic = LocalHapticFeedback.current
-    var isFocused by remember { mutableStateOf(false) }
-    this
-        .onFocusChanged { isFocused = it.isFocused }
-        .graphicsLayer {
-            val s = if (isFocused) 1.04f else 1f
-            scaleX = s
-            scaleY = s
+    this.clickable {
+        AsmrSound.playTap()
+        if (AppSettings.asmrSound.value) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
-        .then(
-            if (isFocused) {
-                Modifier.border(2.dp, Color.White, focusShape)
-            } else {
-                Modifier
-            }
-        )
-        .clickable {
-            AsmrSound.playTap()
-            if (AppSettings.asmrSound.value) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }
-            onClick()
-        }
+        onClick()
+    }
 }

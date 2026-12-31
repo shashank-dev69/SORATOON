@@ -32,21 +32,28 @@ class SoratoonApp : Application() {
         coil.Coil.setImageLoader {
             coil.ImageLoader.Builder(this)
                 .crossfade(false)
+                .allowRgb565(true)
+                .respectCacheHeaders(false)
                 .memoryCache {
                     coil.memory.MemoryCache.Builder(this)
-                        .maxSizePercent(0.25)
+                        .maxSizePercent(0.30)
                         .build()
                 }
                 .diskCache {
                     coil.disk.DiskCache.Builder()
                         .directory(cacheDir.resolve("image_cache"))
-                        .maxSizeBytes(128L * 1024 * 1024)
+                        .maxSizeBytes(160L * 1024 * 1024)
                         .build()
                 }
                 .okHttpClient {
+                    val dispatcher = okhttp3.Dispatcher().apply {
+                        maxRequests = 32
+                        maxRequestsPerHost = 12
+                    }
                     okhttp3.OkHttpClient.Builder()
+                        .dispatcher(dispatcher)
                         .dns(com.soratoon.app.data.CloudflareDns)
-                        .connectionPool(okhttp3.ConnectionPool(10, 5, java.util.concurrent.TimeUnit.MINUTES))
+                        .connectionPool(okhttp3.ConnectionPool(12, 5, java.util.concurrent.TimeUnit.MINUTES))
                         .build()
                 }
                 .build()

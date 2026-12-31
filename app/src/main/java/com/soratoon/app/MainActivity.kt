@@ -303,11 +303,19 @@ fun SoratoonRoot(vm: SoratoonViewModel) {
                 },
                 actions = {
                     // Top Mode Button: ANIME / EVERYTHING / LIVE CHANNELS
-                    val modeAccent = if (contentMode == ContentMode.ANIME) CrunchyrollOrange else NetflixRed
+                    val modeAccent = when (contentMode) {
+                        ContentMode.ANIME -> CrunchyrollOrange
+                        ContentMode.LIVE_CHANNELS -> Color(0xFF38BDF8)
+                        ContentMode.EVERYTHING -> NetflixRed
+                    }
                     Box {
                         Surface(
                             shape = RoundedCornerShape(20.dp),
-                            color = if (contentMode == ContentMode.ANIME) Color(0xFF231914) else Color(0xFF1F1F29),
+                            color = when (contentMode) {
+                                ContentMode.ANIME -> Color(0xFF231914)
+                                ContentMode.LIVE_CHANNELS -> Color(0xFF10202A)
+                                ContentMode.EVERYTHING -> Color(0xFF1F1F29)
+                            },
                             border = BorderStroke(1.dp, modeAccent.copy(alpha = 0.8f)),
                             modifier = Modifier
                                 .padding(end = 4.dp)
@@ -370,6 +378,23 @@ fun SoratoonRoot(vm: SoratoonViewModel) {
                                 onClick = {
                                     AsmrSound.playTap()
                                     vm.setContentMode(ContentMode.EVERYTHING)
+                                    modeMenuExpanded = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "LIVE CHANNELS",
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (contentMode == ContentMode.LIVE_CHANNELS) Color(0xFF38BDF8) else Color.White
+                                    )
+                                },
+                                trailingIcon = if (contentMode == ContentMode.LIVE_CHANNELS) {
+                                    { Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF38BDF8)) }
+                                } else null,
+                                onClick = {
+                                    AsmrSound.playTap()
+                                    vm.setContentMode(ContentMode.LIVE_CHANNELS)
                                     modeMenuExpanded = false
                                 }
                             )
@@ -450,7 +475,11 @@ fun SoratoonRoot(vm: SoratoonViewModel) {
                 .padding(padding)
         ) {
             if (isTv) {
-                val railAccent = if (contentMode == ContentMode.ANIME) CrunchyrollOrange else NetflixRed
+                val railAccent = when (contentMode) {
+                    ContentMode.ANIME -> CrunchyrollOrange
+                    ContentMode.LIVE_CHANNELS -> Color(0xFF38BDF8)
+                    ContentMode.EVERYTHING -> NetflixRed
+                }
                 NavigationRail(
                     containerColor = Color(0xFF0E0E13),
                     modifier = Modifier.fillMaxHeight()
@@ -613,6 +642,30 @@ fun HomeTab(vm: SoratoonViewModel) {
     val contentMode by vm.contentMode.collectAsState()
     val continueList by vm.continueWatching.collectAsState()
     val myList by vm.myList.collectAsState()
+    val m3uModeActive by vm.m3uModeActive.collectAsState()
+    val m3uPlaylist by vm.m3uPlaylist.collectAsState()
+    val m3uLoading by vm.m3uLoading.collectAsState()
+    val m3uError by vm.m3uError.collectAsState()
+    val m3uCurrentUrl by vm.m3uCurrentUrl.collectAsState()
+    val selectedLiveCategory by vm.selectedLiveCategory.collectAsState()
+
+    if (contentMode == ContentMode.LIVE_CHANNELS) {
+        LiveChannelsHomeScreen(
+            vm = vm,
+            selected = selected,
+            homeLists = homeLists,
+            homeLoading = loading,
+            bootstrapping = bootstrapping,
+            bootstrapError = bootstrapError,
+            m3uModeActive = true,
+            m3uPlaylist = m3uPlaylist,
+            m3uLoading = m3uLoading,
+            m3uError = m3uError,
+            m3uCurrentUrl = m3uCurrentUrl,
+            selectedCategory = selectedLiveCategory
+        )
+        return
+    }
 
     if (selected == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -706,9 +759,9 @@ fun HomeTab(vm: SoratoonViewModel) {
         // Exact Netflix-style Full-Bleed Hero Banner
         heroItem?.let { featured ->
             val inMyList = myList.any { it.url == featured.url }
-            item {
-                var heroLandscape by remember(featured.posterUrl) {
-                    mutableStateOf(featured.posterUrl?.let { landscapeImageCache[it] } ?: false)
+            item(key = "hero_banner", contentType = "hero") {
+                val heroLandscape = remember(featured.posterUrl) {
+                    featured.posterUrl?.let { landscapeImageCache[it] } ?: false
                 }
                 Box(
                     modifier = Modifier
@@ -720,16 +773,25 @@ fun HomeTab(vm: SoratoonViewModel) {
                         }
                 ) {
                     if (!featured.posterUrl.isNullOrBlank()) {
+                        val heroCtx = LocalContext.current
+                        val heroReq = remember(featured.posterUrl) {
+                            coil.request.ImageRequest.Builder(heroCtx)
+                                .data(featured.posterUrl)
+                                .size(720, 480)
+                                .precision(coil.size.Precision.INEXACT)
+                                .allowRgb565(true)
+                                .crossfade(false)
+                                .allowHardware(true)
+                                .build()
+                        }
                         AsyncImage(
-                            model = featured.posterUrl,
+                            model = heroReq,
                             contentDescription = featured.name,
                             contentScale = ContentScale.Crop,
                             onSuccess = { state ->
                                 val sz = state.painter.intrinsicSize
                                 if (sz.width > 0f && sz.height > 0f) {
-                                    val land = sz.width > sz.height * 1.15f
-                                    landscapeImageCache[featured.posterUrl!!] = land
-                                    if (heroLandscape != land) heroLandscape = land
+                                    landscapeImageCache[featured.posterUrl!!] = sz.width > sz.height * 1.15f
                                 }
                             },
                             modifier = Modifier.fillMaxSize()
@@ -893,21 +955,14 @@ fun HomeTab(vm: SoratoonViewModel) {
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(modeContinueList, key = { it.id }) { cw ->
-                        var cwLandscape by remember(cw.posterUrl) {
-                            mutableStateOf(cw.posterUrl?.let { landscapeImageCache[it] } ?: false)
+                    items(modeContinueList, key = { it.id }, contentType = { "cw_card" }) { cw ->
+                        val cwLandscape = remember(cw.posterUrl) {
+                            cw.posterUrl?.let { landscapeImageCache[it] } ?: false
                         }
-                        var cwFocused by remember { mutableStateOf(false) }
                         @OptIn(ExperimentalFoundationApi::class)
                         Column(
                             modifier = Modifier
                                 .width(if (cwLandscape) 204.dp else 126.dp)
-                                .onFocusChanged { cwFocused = it.isFocused }
-                                .graphicsLayer {
-                                    val s = if (cwFocused) 1.04f else 1f
-                                    scaleX = s
-                                    scaleY = s
-                                }
                                 .combinedClickable(
                                     onClick = {
                                         AsmrSound.playTap()
@@ -924,23 +979,28 @@ fun HomeTab(vm: SoratoonViewModel) {
                                     .fillMaxWidth()
                                     .aspectRatio(if (cwLandscape) 16f / 9f else 2f / 3f)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .then(
-                                        if (cwFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(10.dp))
-                                        else Modifier
-                                    )
                                     .background(Color(0xFF14141A))
                             ) {
                                 if (!cw.posterUrl.isNullOrBlank()) {
+                                    val cwCtx = LocalContext.current
+                                    val cwReq = remember(cw.posterUrl, cwLandscape) {
+                                        coil.request.ImageRequest.Builder(cwCtx)
+                                            .data(cw.posterUrl)
+                                            .size(if (cwLandscape) 360 else 240, if (cwLandscape) 202 else 360)
+                                            .precision(coil.size.Precision.INEXACT)
+                                            .allowRgb565(true)
+                                            .crossfade(false)
+                                            .allowHardware(true)
+                                            .build()
+                                    }
                                     AsyncImage(
-                                        model = cw.posterUrl,
+                                        model = cwReq,
                                         contentDescription = cw.title,
                                         contentScale = ContentScale.Crop,
                                         onSuccess = { state ->
                                             val sz = state.painter.intrinsicSize
                                             if (sz.width > 0f && sz.height > 0f) {
-                                                val land = sz.width > sz.height * 1.15f
-                                                landscapeImageCache[cw.posterUrl!!] = land
-                                                if (cwLandscape != land) cwLandscape = land
+                                                landscapeImageCache[cw.posterUrl!!] = sz.width > sz.height * 1.15f
                                             }
                                         },
                                         modifier = Modifier.fillMaxSize()
@@ -1054,8 +1114,6 @@ fun LiveChannelsHomeScreen(
     m3uCurrentUrl: String,
     selectedCategory: String?
 ) {
-    var showM3uUrlDialog by remember { mutableStateOf(false) }
-
     val categories: List<String> = if (m3uModeActive) {
         m3uPlaylist?.categories.orEmpty()
     } else {
@@ -1252,43 +1310,6 @@ fun LiveChannelsHomeScreen(
             }
         }
     }
-
-    if (showM3uUrlDialog) {
-        var input by remember {
-            mutableStateOf(
-                m3uCurrentUrl.ifBlank {
-                    com.soratoon.app.data.RemoteConfigManager.config.value.liveM3uUrl
-                        .ifBlank { "https://sxcce.dpdns.org/jtv.m3u" }
-                }
-            )
-        }
-        AlertDialog(
-            onDismissRequest = { showM3uUrlDialog = false },
-            title = { Text("Built-in M3U Player") },
-            text = {
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    label = { Text("Paste .m3u / .m3u8 playlist URL") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        AsmrSound.playTap()
-                        vm.toggleM3uMode(true, input)
-                        showM3uUrlDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = NetflixRed)
-                ) { Text("Load Channels") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showM3uUrlDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
 }
 
 @Composable
@@ -1366,15 +1387,19 @@ fun LiveChannelCard(
 
 @Composable
 fun SearchTab(vm: SoratoonViewModel) {
-    var query by remember { mutableStateOf("") }
-    val results by vm.searchResults.collectAsState()
-    val searching by vm.searching.collectAsState()
     val contentMode by vm.contentMode.collectAsState()
+    var query by remember(contentMode) { mutableStateOf("") }
+    val results by vm.searchResults.collectAsState()
+    val liveResults by vm.liveSearchResults.collectAsState()
+    val m3uPlaylist by vm.m3uPlaylist.collectAsState()
+    val searching by vm.searching.collectAsState()
 
     val keyboardController = LocalSoftwareKeyboardController.current
     LaunchedEffect(query, contentMode) {
         val q = query.trim()
-        if (q.length >= 3) {
+        if (contentMode == ContentMode.LIVE_CHANNELS) {
+            vm.search(q)
+        } else if (q.length >= 3) {
             kotlinx.coroutines.delay(350)
             vm.search(q)
         } else if (q.isEmpty()) {
@@ -1387,6 +1412,17 @@ fun SearchTab(vm: SoratoonViewModel) {
         vm.search(query)
     }
 
+    val placeholderText = when (contentMode) {
+        ContentMode.ANIME -> "Search anime..."
+        ContentMode.LIVE_CHANNELS -> "Search live channels..."
+        ContentMode.EVERYTHING -> "Search movies & series..."
+    }
+    val accentColor = when (contentMode) {
+        ContentMode.ANIME -> CrunchyrollOrange
+        ContentMode.LIVE_CHANNELS -> Color(0xFF38BDF8)
+        ContentMode.EVERYTHING -> NetflixRed
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -1397,11 +1433,7 @@ fun SearchTab(vm: SoratoonViewModel) {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = {
-                    Text(
-                        if (contentMode == ContentMode.ANIME) "Search anime..." else "Search movies & series..."
-                    )
-                },
+                placeholder = { Text(placeholderText) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(
@@ -1415,7 +1447,7 @@ fun SearchTab(vm: SoratoonViewModel) {
             Spacer(Modifier.width(8.dp))
             Button(
                 onClick = { triggerSearch() },
-                colors = ButtonDefaults.buttonColors(containerColor = NetflixRed),
+                colors = ButtonDefaults.buttonColors(containerColor = accentColor),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.height(54.dp)
             ) {
@@ -1423,9 +1455,37 @@ fun SearchTab(vm: SoratoonViewModel) {
             }
         }
 
-        if (searching) {
+        if (contentMode == ContentMode.LIVE_CHANNELS) {
+            val channelsToShow = if (query.isBlank()) {
+                m3uPlaylist?.allChannels.orEmpty()
+            } else {
+                liveResults
+            }
+            if (channelsToShow.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (query.isBlank()) "Loading live channels..." else "No channels found for \"$query\"",
+                        color = Color.Gray
+                    )
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 112.dp),
+                    contentPadding = PaddingValues(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(channelsToShow, key = { "${it.group}_${it.name}" }) { ch ->
+                        LiveChannelCard(name = ch.name, logoUrl = ch.logoUrl) {
+                            vm.playM3uChannel(ch)
+                        }
+                    }
+                }
+            }
+        } else if (searching) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = NetflixRed)
+                CircularProgressIndicator(color = accentColor)
             }
         } else {
             LazyVerticalGrid(
@@ -1937,6 +1997,10 @@ private fun SettingsToggleRow(
 }
 
 private val landscapeImageCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+private val CardShape = RoundedCornerShape(6.dp)
+private val CardBgColor = Color(0xFF121216)
+private val CardBorderColor = Color.White.copy(alpha = 0.12f)
+private val CardTitleColor = Color(0xFFE5E5E5)
 
 @Composable
 fun NetflixMediaCard(
@@ -1944,8 +2008,8 @@ fun NetflixMediaCard(
     fillWidth: Boolean = false,
     onClick: () -> Unit
 ) {
-    var isLandscape by remember(item.posterUrl) {
-        mutableStateOf(item.posterUrl?.let { landscapeImageCache[it] } ?: false)
+    val isLandscape = remember(item.posterUrl) {
+        item.posterUrl?.let { landscapeImageCache[it] } ?: false
     }
     Column(
         modifier = Modifier
@@ -1955,25 +2019,34 @@ fun NetflixMediaCard(
             )
             .asmrClickable(scaleDown = 0.94f, onClick = onClick)
     ) {
-        Card(
-            shape = RoundedCornerShape(6.dp),
-            border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.12f)),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF121216)),
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(if (isLandscape) 16f / 9f else 2f / 3f)
+                .clip(CardShape)
+                .background(CardBgColor)
+                .border(0.5.dp, CardBorderColor, CardShape)
         ) {
             if (!item.posterUrl.isNullOrBlank()) {
+                val imgCtx = LocalContext.current
+                val cardReq = remember(item.posterUrl, isLandscape) {
+                    coil.request.ImageRequest.Builder(imgCtx)
+                        .data(item.posterUrl)
+                        .size(if (isLandscape) 360 else 240, if (isLandscape) 202 else 360)
+                        .precision(coil.size.Precision.INEXACT)
+                        .allowRgb565(true)
+                        .crossfade(false)
+                        .allowHardware(true)
+                        .build()
+                }
                 AsyncImage(
-                    model = item.posterUrl,
+                    model = cardReq,
                     contentDescription = item.name,
                     contentScale = ContentScale.Crop,
                     onSuccess = { state ->
                         val sz = state.painter.intrinsicSize
                         if (sz.width > 0f && sz.height > 0f) {
-                            val land = sz.width > sz.height * 1.15f
-                            landscapeImageCache[item.posterUrl!!] = land
-                            if (isLandscape != land) isLandscape = land
+                            landscapeImageCache[item.posterUrl!!] = sz.width > sz.height * 1.15f
                         }
                     },
                     modifier = Modifier.fillMaxSize()
@@ -1993,7 +2066,7 @@ fun NetflixMediaCard(
             text = item.name,
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.Medium,
-            color = Color(0xFFE5E5E5),
+            color = CardTitleColor,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )

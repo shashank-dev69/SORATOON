@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -323,6 +324,7 @@ private fun VlcStylePlayerScreen(
     val player = remember {
         val trackSelector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
+                .setPreferredAudioLanguages("hi", "hin", "hindi", "en")
                 .setMaxAudioBitrate(Int.MAX_VALUE)
                 .setMaxAudioChannelCount(Int.MAX_VALUE)
                 .setExceedAudioConstraintsIfNecessary(true)
@@ -1182,103 +1184,147 @@ private fun VlcStylePlayerScreen(
             val videoGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
             val hasVideoOverride = player.trackSelectionParameters.overrides.values
                 .any { it.type == C.TRACK_TYPE_VIDEO }
+            val selectedVideoHeight = videoGroups
+                .flatMap { g -> (0 until g.length).filter { g.isTrackSelected(it) }.map { g.getTrackFormat(it).height } }
+                .firstOrNull { it > 0 }
+            val trackItems = videoGroups.flatMap { group ->
+                (0 until group.length).map { tIdx ->
+                    Triple(group, tIdx, group.getTrackFormat(tIdx))
+                }
+            }.filter { it.third.height > 0 }
+                .groupBy { it.third.height }
+                .map { (_, list) -> list.maxBy { it.third.bitrate } }
+                .sortedByDescending { it.third.height }
+
+            var pendingStreamIdx by remember(activeSheet, currentStreamIndex) { mutableIntStateOf(currentStreamIndex) }
+            var pendingQualityHeight by remember(activeSheet, selectedVideoHeight, hasVideoOverride) {
+                mutableStateOf(if (hasVideoOverride) selectedVideoHeight else null)
+            }
+
             AlertDialog(
                 onDismissRequest = { activeSheet = PlayerSheet.NONE },
-                title = { Text("Picture Quality") },
+                containerColor = Color(0xFF101014),
+                title = null,
                 text = {
-                    if (mode == "LIVE_CHANNELS") {
-                        val trackItems = videoGroups.flatMap { group ->
-                            (0 until group.length).map { tIdx ->
-                                Triple(group, tIdx, group.getTrackFormat(tIdx))
-                            }
-                        }.sortedByDescending { it.third.height }
-
-                        if (trackItems.isEmpty()) {
-                            Text("Quality options loading...")
-                        } else {
-                            LazyColumn {
-                                item {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                player.trackSelectionParameters = player.trackSelectionParameters
-                                                    .buildUpon()
-                                                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                                                    .build()
-                                                activeSheet = PlayerSheet.NONE
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        // Left Column: Sources (CloudStream style)
+                        if (streams.isNotEmpty() && mode != "LIVE_CHANNELS") {
+                            Column(modifier = Modifier.weight(1.25f)) {
+                                Text(
+                                    "Sources",
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(bottom = 8.dp)
+                                )
+                                LazyColumn {
+                                    itemsIndexed(streams) { idx, stream ->
+                                        val selected = idx == pendingStreamIdx
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { pendingStreamIdx = idx }
+                                                .padding(vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (selected) {
+                                                Icon(
+                                                    Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                            } else {
+                                                Spacer(Modifier.width(22.dp))
                                             }
-                                            .padding(vertical = 10.dp, horizontal = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "Auto (Recommended)",
-                                            modifier = Modifier.weight(1f),
-                                            color = if (!hasVideoOverride) Color(0xFF9D4EDD) else Color.White
-                                        )
-                                        if (!hasVideoOverride) {
-                                            Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF9D4EDD))
-                                        }
-                                    }
-                                }
-                                items(trackItems.size) { idx ->
-                                    val (group, tIdx, format) = trackItems[idx]
-                                    val selected = hasVideoOverride && group.isTrackSelected(tIdx)
-                                    val resLabel = if (format.height > 0) {
-                                        val kbps = if (format.bitrate > 0) " (${format.bitrate / 1000} kbps)" else ""
-                                        "${format.height}p$kbps"
-                                    } else {
-                                        "Track ${idx + 1}"
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                player.trackSelectionParameters = player.trackSelectionParameters
-                                                    .buildUpon()
-                                                    .setOverrideForType(
-                                                        TrackSelectionOverride(group.mediaTrackGroup, tIdx)
-                                                    )
-                                                    .build()
-                                                activeSheet = PlayerSheet.NONE
-                                            }
-                                            .padding(vertical = 10.dp, horizontal = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = resLabel,
-                                            modifier = Modifier.weight(1f),
-                                            color = if (selected) Color(0xFF9D4EDD) else Color.White
-                                        )
-                                        if (selected) {
-                                            Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF9D4EDD))
+                                            Text(
+                                                text = stream.label.replace("MovieBox • ", ""),
+                                                color = if (selected) Color.White else Color(0xFFB5B5BE),
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                                fontSize = 13.sp,
+                                                maxLines = 2
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
-                    } else {
-                        LazyColumn {
-                            itemsIndexed(streams) { idx, stream ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            val pos = player.currentPosition
-                                            currentStreamIndex = idx
-                                            loadStreamAt(idx, pos)
-                                            activeSheet = PlayerSheet.NONE
+
+                        // Right Column: Quality (clean 2160p/1080p/720p/480p, NO kbps!)
+                        Column(modifier = Modifier.weight(0.75f)) {
+                            Text(
+                                "Quality",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                            LazyColumn {
+                                item {
+                                    val selected = pendingQualityHeight == null
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { pendingQualityHeight = null }
+                                            .padding(vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (selected) {
+                                            Icon(
+                                                Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                        } else {
+                                            Spacer(Modifier.width(22.dp))
                                         }
-                                        .padding(vertical = 10.dp, horizontal = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = stream.label,
-                                        modifier = Modifier.weight(1f),
-                                        color = if (idx == currentStreamIndex) Color(0xFF9D4EDD) else Color.White
-                                    )
-                                    if (idx == currentStreamIndex) {
-                                        Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF9D4EDD))
+                                        Text(
+                                            text = "Auto",
+                                            color = if (selected) Color.White else Color(0xFFB5B5BE),
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                }
+                                items(trackItems.size) { idx ->
+                                    val (_, _, format) = trackItems[idx]
+                                    val selected = pendingQualityHeight == format.height
+                                    val resLabel = when (format.height) {
+                                        2160 -> "2160p (4K)"
+                                        else -> "${format.height}p"
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { pendingQualityHeight = format.height }
+                                            .padding(vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (selected) {
+                                            Icon(
+                                                Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                        } else {
+                                            Spacer(Modifier.width(22.dp))
+                                        }
+                                        Text(
+                                            text = resLabel,
+                                            color = if (selected) Color.White else Color(0xFFB5B5BE),
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                            fontSize = 13.sp
+                                        )
                                     }
                                 }
                             }
@@ -1286,7 +1332,37 @@ private fun VlcStylePlayerScreen(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { activeSheet = PlayerSheet.NONE }) { Text("Close") }
+                    Button(
+                        onClick = {
+                            if (pendingStreamIdx != currentStreamIndex && mode != "LIVE_CHANNELS") {
+                                val pos = player.currentPosition
+                                currentStreamIndex = pendingStreamIdx
+                                loadStreamAt(pendingStreamIdx, pos)
+                            } else {
+                                val targetH = pendingQualityHeight
+                                val builder = player.trackSelectionParameters.buildUpon()
+                                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                if (targetH != null) {
+                                    val match = trackItems.firstOrNull { it.third.height == targetH }
+                                    if (match != null) {
+                                        builder.setOverrideForType(
+                                            TrackSelectionOverride(match.first.mediaTrackGroup, match.second)
+                                        )
+                                    }
+                                }
+                                player.trackSelectionParameters = builder.build()
+                            }
+                            activeSheet = PlayerSheet.NONE
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White)
+                    ) {
+                        Text("Apply", color = Color.Black, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { activeSheet = PlayerSheet.NONE }) {
+                        Text("Cancel", color = Color.LightGray)
+                    }
                 }
             )
         }
