@@ -403,9 +403,14 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
     private fun isAdultSection(sectionName: String): Boolean {
         val n = sectionName.lowercase()
         val adultSectionKeys = listOf(
-            "18+", "adult", "nsfw", "erotic", "nudity", "nude", "xxx", "porn",
-            "hentai", "uncut", "softcore", "steamy", "hot scenes", "b-grade",
-            "ullu", "kooku", "fliz", "primeshots", "voovi", "besharam", "nuefliks"
+            "18+", "adult", "nsfw", "erotic", "erotica", "nudity", "nude", "naked",
+            "xxx", "porn", "hentai", "ecchi", "uncut", "uncensored", "softcore",
+            "steamy", "sensual", "seduct", "intimate", "hot scenes", "hot movies",
+            "hot series", "hot web", "hot shows", "bold ", "b-grade", "vivamax", "vmx",
+            "ullu", "kooku", "fliz", "primeshots", "voovi", "besharam", "nuefliks",
+            "altbalaji", "altt", "hunters", "moodx", "boomex", "rabbit", "kangan",
+            "hothit", "atrangii", "desi ", "midnight", "after dark", "mature only",
+            "a-rated", "r18", "nc-17", "pinay", "bomba"
         )
         return adultSectionKeys.any { n.contains(it) }
     }
@@ -439,20 +444,32 @@ class SoratoonViewModel(application: Application) : AndroidViewModel(application
         if (junkKeywords.any { lower.contains(it) }) return false
 
         val adultKeywords = listOf(
-            "18+", "(18+)", "[18+]", "a-rated", "adult", "nsfw", "erotic", "erotica",
-            "nudity", "nude", "naked", "xxx", "porn", "hentai", "ecchi", "softcore",
-            "uncut", "uncensored", "sex ", " sexy", "bhabhi", "savita", "palang",
-            "charmsukh", "gandii baat", "gandi baat", "ullu", "kooku", "voovi",
-            "fliz", "primeshots", "nuefliks", "masti", "kamuk", "jism", "hawas",
-            "lust ", "lustful", "stepmom", "stepsis", "milf", "playboy", "strip",
-            "onlyfans", "camgirl", "escort", "brothel", "call girl", "massage parlor",
-            "50 shades", "fifty shades", "365 days", "nymphomaniac", "caligula",
-            "emmanuelle", "blue is the warmest", "love (2015)", "vivamax", "bold "
+            "18+", "(18+)", "[18+]", "21+", "a-rated", "adult", "nsfw", "erotic", "erotica",
+            "erotik", "nudity", "nude", "naked", "topless", "xxx", "porn", "porno",
+            "hentai", "ecchi", "softcore", "hardcore", "uncut", "uncensored", "sexy",
+            "steamy", "sensual", "seduct", "intimate", "bikini", "lingerie", "stripper",
+            "strip ", "lap dance", "bedroom", "fetish", "bdsm", "kinky", "naughty",
+            "bhabhi", "savita", "palang", "charmsukh", "gandii baat", "gandi baat",
+            "mastram", "jalebi bai", "kavita bhabhi", "rita ", "lovely massage",
+            "ullu", "kooku", "voovi", "fliz", "primeshots", "nuefliks", "altbalaji",
+            "altt", "hunters", "moodx", "boomex", "rabbit movies", "kangan", "hothit",
+            "atrangii", "besharam", "masti", "kamuk", "jism", "hawas", "wasna", "vaasna",
+            "lust ", "lustful", "lust stories", "stepmom", "stepsis", "stepbro", "milf",
+            "playboy", "penthouse", "hustler", "onlyfans", "camgirl", "escort", "brothel",
+            "call girl", "massage parlor", "body massage", "threesome", "swingers",
+            "one night stand", "friends with benefits", "dark desire", "sex/life",
+            "ragini mms", "hate story", "50 shades", "fifty shades", "365 days",
+            "nymphomaniac", "caligula", "emmanuelle", "blue is the warmest", "love (2015)",
+            "vivamax", "vmx", "pinay", "bomba", "bold ", "hot girl", "hot wife",
+            "hot aunt", "hot teacher", "hot neighbor", "hot maid", "desi girl", "desi hot"
         )
         if (adultKeywords.any { lower.contains(it) || urlLower.contains(it) }) return false
 
         // Word-boundary check for short sensitive tokens
-        val adultRegex = Regex("""\b(sex|porn|xxx|nude|nsfw|18\+|r18|nc-17|av|jav)\b""", RegexOption.IGNORE_CASE)
+        val adultRegex = Regex(
+            """\b(sex|sexual|porn|xxx|nude|nudity|nsfw|18\+|21\+|r18|nc-17|av|jav|b-grade|vmx|bold|hot|desi|erotic)\b""",
+            RegexOption.IGNORE_CASE
+        )
         if (adultRegex.containsMatchIn(lower)) return false
 
         return true
